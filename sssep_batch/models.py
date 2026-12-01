@@ -21,6 +21,7 @@ from sssep_batch.config import (
     LOWCUT,
     MONTAGE_NAME,
 )
+from sssep_batch.roi_settings import validate_roi
 
 
 FFT_EXPORT_SCHEMA_VERSION = 1
@@ -75,6 +76,36 @@ class AnalysisTrigger:
 
 
 @dataclass(frozen=True, slots=True)
+class AttentionRoiPair:
+    """Two distinct named scalp regions compared within each participant."""
+
+    name: str
+    left_channels: tuple[str, ...]
+    right_channels: tuple[str, ...]
+    left_label: str = "Left ROI"
+    right_label: str = "Right ROI"
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.name, str) or not self.name.strip():
+            raise ValueError("Each ROI pair needs a name.")
+        left_label, left = validate_roi(self.left_label, self.left_channels)
+        right_label, right = validate_roi(self.right_label, self.right_channels)
+        if left_label.casefold() == right_label.casefold():
+            raise ValueError("Choose different names for the left and right ROIs.")
+        left_keys, right_keys = {value.casefold() for value in left}, {value.casefold() for value in right}
+        if len(left) != len(left_keys) or len(right) != len(right_keys):
+            raise ValueError("An ROI cannot contain duplicate electrode names.")
+        shared = [value for value in left if value.casefold() in right_keys]
+        if shared:
+            raise ValueError(f"The left and right ROIs must not share electrodes: {', '.join(shared)}.")
+        object.__setattr__(self, "name", self.name.strip())
+        object.__setattr__(self, "left_label", left_label)
+        object.__setattr__(self, "right_label", right_label)
+        object.__setattr__(self, "left_channels", left)
+        object.__setattr__(self, "right_channels", right)
+
+
+@dataclass(frozen=True, slots=True)
 class AttentionOptions:
     """Settings for the paired, exact-frequency workbook analysis."""
 
@@ -82,6 +113,7 @@ class AttentionOptions:
     secondary_hz: float | None
     focus_channel: str
     collected_after: date | None = None
+    roi_pairs: tuple[AttentionRoiPair, ...] = ()
 
     def __post_init__(self) -> None:
         low, high = _target_frequency_bounds()
@@ -106,6 +138,12 @@ class AttentionOptions:
             raise ValueError("Choose a focus electrode for the frequency check.")
         if self.collected_after is not None and type(self.collected_after) is not date:
             raise TypeError("The recording cutoff must be a calendar date.")
+        if not isinstance(self.roi_pairs, tuple) or not all(
+            isinstance(pair, AttentionRoiPair) for pair in self.roi_pairs
+        ):
+            raise TypeError("The attention ROI pairs must be a tuple of AttentionRoiPair values.")
+        if len(self.roi_pairs) != len({pair.name.casefold() for pair in self.roi_pairs}):
+            raise ValueError("Each attention ROI pair needs a unique name.")
         object.__setattr__(self, "focus_channel", self.focus_channel.strip())
         object.__setattr__(self, "primary_hz", float(self.primary_hz))
         if self.secondary_hz is not None:

@@ -48,6 +48,7 @@ from sssep_batch.config import (
     INCLUDE_POST_STIMULUS,
     INPUT_FOLDER,
     LOWCUT,
+    MONTAGE_NAME,
     OCULAR_ICA_PROCESSING_METHOD,
     OUTPUT_ROOT,
     PLOT_CHANNEL,
@@ -60,7 +61,7 @@ from sssep_batch.config import (
     TRIGGER_LABELS,
 )
 from sssep_batch.logging_utils import ensure_folder, setup_batch_logger
-from sssep_batch.models import AnalysisProtocol, ParticipantSpectrum, Spectrum
+from sssep_batch.models import AnalysisProtocol, AttentionRoiPair, ParticipantSpectrum, Spectrum
 from sssep_batch.outputs import write_error_report
 
 
@@ -320,6 +321,20 @@ def validate_plot_channel_selection(plot_channel: object) -> str:
             "The FFT plot electrode must be a channel label such as 'Cz', 'C3', or 'C4'."
         )
     return plot_channel.strip()
+
+
+def validate_attention_roi_channels(roi_pairs: tuple[AttentionRoiPair, ...]) -> None:
+    """Distinguish an invalid ROI definition from an electrode missing in a recording."""
+    if not roi_pairs:
+        return
+    from mne.channels import make_standard_montage
+
+    montage_channels = set(make_standard_montage(MONTAGE_NAME).ch_names)
+    for pair in roi_pairs:
+        unknown = set(pair.left_channels + pair.right_channels) - montage_channels
+        if unknown:
+            electrodes = ", ".join(sorted(unknown))
+            raise BatchValidationError(f"ROI pair {pair.name!r} has unrecognized BioSemi electrode labels: {electrodes}.")
 
 
 def validate_analysis_protocol_selection(
@@ -596,6 +611,7 @@ def run_batch(
         feature_packages["openpyxl"] = "openpyxl"
         feature_packages["threadpoolctl"] = "threadpoolctl"
         validate_plot_channel_selection(options.focus_channel)
+        validate_attention_roi_channels(options.roi_pairs)
     if feature_packages:
         validate_required_packages(feature_packages)
     bdf_files, date_audit = select_recording_dates(bdf_files, selected_protocol)
@@ -631,6 +647,10 @@ def run_batch(
         )
         logger.info("Date filter excluded %d recording(s). Figures will be exported separately.",
                     len(date_audit) - total_files)
+        for pair in options.roi_pairs:
+            logger.info("Hemisphere comparison %s: %s (%s) vs %s (%s)", pair.name,
+                        pair.left_label, ", ".join(pair.left_channels),
+                        pair.right_label, ", ".join(pair.right_channels))
     if selected_protocol.ocular_ica:
         logger.info("Automatic ocular ICA enabled.")
     logger.info(f"Found {total_files} .bdf file(s) in {input_path}.")
@@ -1100,19 +1120,25 @@ def _write_combined_workbook(
         ]
         if trigger_reports:
             tables["Trigger Summary"] = pd.concat(trigger_reports, ignore_index=True)
+    metadata = {
+        "Primary analysis frequency (Hz)": options.primary_hz,
+        "Secondary analysis frequency (Hz)": options.secondary_hz,
+        "Focus electrode": options.focus_channel,
+        "Group FFT figure electrode": plot_channel,
+        "Full participant FFT": "participant_fft_amplitudes.csv in the same run folder",
+        "Collected after": options.collected_after,
+        "Automatic ocular ICA": ocular_ica,
+    }
+    for index, pair in enumerate(options.roi_pairs, start=1):
+        metadata[f"ROI pair {index} · {pair.name}"] = (
+            f"{pair.left_label} ({', '.join(pair.left_channels)}) vs "
+            f"{pair.right_label} ({', '.join(pair.right_channels)})"
+        )
     return write_attention_workbook(
         output_path / "SSSEP Results.xlsx",
         tables,
         group_fft_csv=group_fft_csv or None,
-        metadata={
-            "Primary analysis frequency (Hz)": options.primary_hz,
-            "Secondary analysis frequency (Hz)": options.secondary_hz,
-            "Focus electrode": options.focus_channel,
-            "Group FFT figure electrode": plot_channel,
-            "Full participant FFT": "participant_fft_amplitudes.csv in the same run folder",
-            "Collected after": options.collected_after,
-            "Automatic ocular ICA": ocular_ica,
-        },
+        metadata=metadata,
     )
 
 

@@ -29,6 +29,7 @@ FFT_METADATA_NUMERIC = {
 HEADER_FILL = PatternFill(fill_type="solid", fgColor="165263")
 HEADER_FONT = Font(bold=True, color="FFFFFF")
 OVERVIEW_ALIGNMENT = Alignment(vertical="center", wrap_text=True)
+ROI_SHEETS = ("ROI Comparisons", "ROI Participant Values", "ROI Coverage")
 
 
 def _read_me(tables: Mapping[str, pd.DataFrame], metadata: Mapping[str, object]) -> Iterable[tuple[str, object]]:
@@ -49,10 +50,22 @@ def _read_me(tables: Mapping[str, pd.DataFrame], metadata: Mapping[str, object])
     yield "Limits", "Scalp EEG and ocular ICA alone cannot identify the source of a spectral peak."
     if PARTICIPANT_FFT in tables or GROUP_FFT in tables:
         yield "FFT", "The FFT sheets store the all-trial, mean-waveform FFT for the selected processing method."
+    roi = tables.get("ROI Comparisons")
+    if roi is not None and not roi.empty:
+        yield "Custom ROI comparisons", (
+            "Electrodes are averaged within each region and participant. A recording needs every "
+            "electrode from both regions to contribute. See ROI Coverage for exclusions."
+        )
+        yield "ROI contrast", (
+            "The cue-by-ROI contrast is the left-minus-right difference under cue A minus the "
+            "same difference under cue B. Adjusted p values use Holm across the five contrasts "
+            "and selected ROI pairs within each analysis panel."
+        )
+        yield from _roi_overview(roi)
 
     tests = tables.get("Tests")
     if tests is None or tests.empty:
-        yield "Attention tests available", "No paired attention estimates were available."
+        yield "Standard attention tests", "No standard scalp, regional, or whole-scalp tests were available."
         return
     shown = tests[tests["method"] == "single_trial"]
     regions = tables.get("Regions")
@@ -89,6 +102,31 @@ def _cue_means(row, quantity: str) -> str:
         f"and {row.cue_b_mean:.4g} µV for the {row.cue_b.lower()} cue "
         f"(paired difference {row.effect:+.4g} µV)."
     )
+
+
+def _roi_overview(table: pd.DataFrame) -> Iterable[tuple[str, str]]:
+    shown = table.query(
+        "method == 'single_trial' and amplitude == 'corrected' and contrast == 'cue_by_roi'"
+    )
+    keys = ["roi_pair", "family", "frequency_hz", "trial_selection"]
+    for (pair, family, hz, selection), rows in shown.groupby(keys, sort=False):
+        topic = f"{pair} · Family {family} · {hz:g} Hz · {selection.replace('_', ' ')}"
+        eligible = rows[rows["n"].gt(0)]
+        after = eligible[eligible["branch"].eq("matched_after_ica")]
+        chosen = after if not after.empty else eligible[eligible["branch"].eq("before_ica")]
+        if chosen.empty:
+            yield topic, "No paired recordings had every electrode in both regions."
+            continue
+        row = chosen.iloc[0]
+        branch = "After ocular ICA" if row.branch == "matched_after_ica" else "Before ocular ICA"
+        text = (
+            f"{branch}, n={row.n}. For {row.cue_a.lower()}, left {row.cue_a_left_mean_uv:.4g} µV "
+            f"and right {row.cue_a_right_mean_uv:.4g} µV. For {row.cue_b.lower()}, "
+            f"left {row.cue_b_left_mean_uv:.4g} µV and right {row.cue_b_right_mean_uv:.4g} µV."
+        )
+        if pd.notna(row.p_adjusted):
+            text += f" Cue-by-ROI difference {row.effect_uv:+.4g} µV, adjusted p={row.p_adjusted:.4g}."
+        yield topic, text
 
 
 def _test_summary(rows: pd.DataFrame) -> str:
@@ -131,7 +169,7 @@ def _sheet(workbook, title: str, headers: Sequence[str]):
         width = min(35, max(13, len(label) + 3))
         if title == READ_ME:
             width = 51 if label == "Topic" else 112
-        elif label in {"explanation", "ica_status", "ica_reason"}:
+        elif label in {"explanation", "ica_status", "ica_reason", "missing_left_channels", "missing_right_channels"}:
             width = 58
         worksheet.column_dimensions[get_column_letter(index)].width = width
     top = []
@@ -219,7 +257,10 @@ def write_attention_workbook(
     overview = dict.fromkeys(sources)
     overview.update(tables)
     _write_rows(workbook, READ_ME, ("Topic", "Details"), _read_me(overview, metadata or {}), row_limit=EXCEL_ROWS)
-    for name, table in tables.items():
+    sheet_order = [name for name in ROI_SHEETS if name in tables]
+    sheet_order.extend(name for name in tables if name not in ROI_SHEETS)
+    for name in sheet_order:
+        table = tables[name]
         if len(table.columns):
             if len(name) > 25 or len(set(table.columns)) != len(table.columns):
                 raise ValueError(f"Invalid attention table name or duplicate header: {name}")

@@ -34,8 +34,9 @@ The package is organized around these boundaries:
 - `task_settings_gui.py`
   Modal File > Settings editor. Save validates and persists a draft before applying
   it; Cancel preserves prior settings. Regions of Interest opens the large ROI
-  selector for each Add/Edit entry in a named ROI list; its draft affects plots
-  only after outer Save. Remove changes the plotting list, not the saved custom
+  selector for each Add/Edit entry in a named ROI list. After outer Save it is
+  available for saved plots and an optional left/right pair on Process Data.
+  Remove changes the task settings list while retaining the saved custom
   library. The home starts both conditions.
 - `launcher_settings.py`
   Validated persistent preferences in ignored `.sssep_gui_settings.json`. Atomic

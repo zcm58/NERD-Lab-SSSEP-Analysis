@@ -83,9 +83,14 @@ without demographics.
    after** as `YYYY-MM-DD`. Enter `2026-10-10` for recordings from October 11
    onward. Leave it blank to include all BDF files. The cutoff uses the date
    inside each recording.
-5. Click **Process Data**. When it finishes, click **View Output** and open
+5. Under **Hemisphere comparison**, use the mirrored **Left central** and
+   **Right central** presets, or select two ROIs you created in **File >
+   Settings > Regions of Interest**. Use a separate name for each region and
+   assign each electrode to only one side. Clear **Compare left and right
+   ROIs** to omit this comparison.
+6. Click **Process Data**. When it finishes, click **View Output** and open
    **SSSEP Results.xlsx** from the new run folder.
-6. Click **Generate Figures** and choose where to save the PNGs. The button
+7. Click **Generate Figures** and choose where to save the PNGs. The button
    uses the workbook from the completed run. After reopening the launcher, pick
    a saved workbook first. Repeated exports add numbered suffixes.
 
@@ -97,6 +102,12 @@ and confidence intervals. **Trial Selection** and **ICA Audit** identify
 the recordings behind the estimates and show whether a matched ICA comparison
 was possible. The PNGs show cue means, scalp differences, frequency specificity,
 and before/after ICA sensitivity where those comparisons are available.
+
+**ROI Comparisons** shows each cue’s left- and right-ROI means, the cue
+difference within each ROI, and the cue-by-ROI test of whether the left–right
+gap changes between cues. The **ROI Coverage** sheet lists recordings missing
+one or more requested electrodes. **Generate Figures** includes a hemisphere
+figure for each cue family with available paired values.
 
 Automatic ocular ICA uses frontal scalp activity to identify blinks and eye
 movements. The audit records which components were removed and explains when a
