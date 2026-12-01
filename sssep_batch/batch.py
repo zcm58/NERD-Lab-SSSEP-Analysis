@@ -48,6 +48,7 @@ from sssep_batch.config import (
     INCLUDE_POST_STIMULUS,
     INPUT_FOLDER,
     LOWCUT,
+    OCULAR_ICA_PROCESSING_METHOD,
     OUTPUT_ROOT,
     PLOT_CHANNEL,
     POST_EVENT_SEC_IF_INCLUDED,
@@ -163,11 +164,11 @@ def discover_bdf_files(input_folder: str | Path | None) -> list[Path]:
     return bdf_files
 
 
-def validate_required_packages() -> None:
+def validate_required_packages(extra: dict[str, str] | None = None) -> None:
     """Check that packages from `requirements.txt` are importable."""
     missing = [
         package_name
-        for package_name, import_name in REQUIRED_PACKAGE_IMPORTS.items()
+        for package_name, import_name in (REQUIRED_PACKAGE_IMPORTS | (extra or {})).items()
         if importlib.util.find_spec(import_name) is None
     ]
     if missing:
@@ -175,8 +176,7 @@ def validate_required_packages() -> None:
         raise BatchValidationError(
             "Required Python packages are missing from the active environment: "
             f"{missing_text}.\n\n"
-            "What to try next: open the PyCharm terminal, confirm it starts "
-            "with (.venv), then run: pip install -r requirements.txt"
+            "Run Setup Windows.cmd from the project folder to update the environment."
         )
 
 
@@ -439,6 +439,44 @@ def run_preflight_checks(
     }
 
 
+def select_recording_dates(
+    files: list[Path], protocol: AnalysisProtocol,
+) -> tuple[list[Path], list[dict[str, object]]]:
+    """Audit acquisition dates and apply the optional exclusive cutoff."""
+    if protocol.attention is None:
+        return files, []
+    from sssep_batch.loading import bdf_recording_date
+
+    cutoff = protocol.attention.collected_after
+    selected = []
+    audit = []
+    for path in files:
+        try:
+            collected = bdf_recording_date(path)
+            issue = ""
+        except (OSError, ValueError) as exc:
+            if cutoff is not None:
+                raise BatchValidationError(
+                    f"Cannot apply the date cutoff to {path.name}: {exc}"
+                ) from exc
+            collected = None
+            issue = str(exc)
+        included = cutoff is None or (collected is not None and collected > cutoff)
+        if included:
+            selected.append(path)
+        audit.append({
+            "file_name": path.name, "recording_date": collected,
+            "included": included, "date_issue": issue,
+        })
+    if not selected:
+        message = (
+            "No BDF recordings are available."
+            if cutoff is None else f"No recordings were collected after {cutoff:%Y-%m-%d}."
+        )
+        raise BatchValidationError(message)
+    return selected, audit
+
+
 def _notify_progress(
     progress_callback: ProgressCallback | None,
     *,
@@ -549,9 +587,22 @@ def run_batch(
     configure_native_thread_limits()
     preflight = run_preflight_checks(input_folder, output_root)
     input_path = Path(str(preflight["input_folder"]))
-    output_path = create_run_output_folder(Path(str(preflight["output_folder"])))
     bdf_files = [Path(path) for path in preflight["bdf_files"]]
+    options = selected_protocol.attention
+    feature_packages = {}
+    if selected_protocol.ocular_ica:
+        feature_packages["scikit-learn"] = "sklearn"
+    if options is not None:
+        feature_packages["openpyxl"] = "openpyxl"
+        feature_packages["threadpoolctl"] = "threadpoolctl"
+        validate_plot_channel_selection(options.focus_channel)
+    if feature_packages:
+        validate_required_packages(feature_packages)
+    bdf_files, date_audit = select_recording_dates(bdf_files, selected_protocol)
+    output_path = create_run_output_folder(Path(str(preflight["output_folder"])))
     logger = setup_batch_logger(output_path)
+    save_fft_tables = SAVE_CSV_SUMMARIES or options is not None
+    save_processing_plots = SAVE_PLOTS and options is None
 
     total_files = len(bdf_files)
     logger.info(f"Input folder: {input_path}")
@@ -573,6 +624,15 @@ def run_batch(
         FFT_CROP_END_SEC,
     )
     logger.info("Preflight checks passed: folders, packages, and config are ready.")
+    if options is not None:
+        logger.info(
+            "Paired attention analysis: primary=%g Hz, secondary=%s, focus=%s, collected after=%s",
+            options.primary_hz, options.secondary_hz, options.focus_channel, options.collected_after,
+        )
+        logger.info("Date filter excluded %d recording(s). Figures will be exported separately.",
+                    len(date_audit) - total_files)
+    if selected_protocol.ocular_ica:
+        logger.info("Automatic ocular ICA enabled.")
     logger.info(f"Found {total_files} .bdf file(s) in {input_path}.")
     _notify_progress(
         progress_callback,
@@ -589,6 +649,7 @@ def run_batch(
 
     indexed_results: list[dict[str, object] | None] = [None] * total_files
     indexed_spectra: list[tuple[ParticipantSpectrum, ...] | None] = [None] * total_files
+    indexed_attention = [None] * total_files
     process_one_bdf = get_process_one_bdf()
     with ProcessPoolExecutor(max_workers=selected_workers) as executor:
         future_to_file = {}
@@ -619,7 +680,10 @@ def run_batch(
                 result = future.result()
             except Exception as exc:
                 result = make_worker_crash_result(str(bdf_file), output_path, exc)
+                if selected_protocol.ocular_ica:
+                    result.update(processing_method=OCULAR_ICA_PROCESSING_METHOD, ica_status="not_reached")
             payload = result.pop("_participant_spectra", ())
+            indexed_attention[index] = result.pop("_attention_recording", None)
             indexed_spectra[index] = (
                 tuple(payload)
                 if isinstance(payload, (tuple, list))
@@ -680,17 +744,17 @@ def run_batch(
     group_plot_warnings: list[str] = []
     group_plot_errors: list[str] = []
     group_plot_error_file = ""
-    participant_fft_csv_status = "disabled" if not SAVE_CSV_SUMMARIES else "pending"
-    group_fft_csv_status = "disabled" if not SAVE_CSV_SUMMARIES else "pending"
-    group_plot_status = "disabled" if not SAVE_PLOTS else "pending"
+    participant_fft_csv_status = "pending" if save_fft_tables else "disabled"
+    group_fft_csv_status = "pending" if save_fft_tables else "disabled"
+    group_plot_status = "pending" if save_processing_plots else "disabled"
 
-    group_outputs_requested = SAVE_CSV_SUMMARIES or SAVE_PLOTS
+    group_outputs_requested = save_fft_tables or save_processing_plots
     if group_outputs_requested and not participant_spectra and success_count == 0:
         group_output_status = "skipped_no_usable_spectra"
-        if SAVE_CSV_SUMMARIES:
+        if save_fft_tables:
             participant_fft_csv_status = "skipped_no_usable_spectra"
             group_fft_csv_status = "skipped_no_usable_spectra"
-        if SAVE_PLOTS:
+        if save_processing_plots:
             group_plot_status = "skipped_no_usable_spectra"
         logger.warning("Group outputs skipped because no recording produced usable FFT spectra.")
     elif group_outputs_requested:
@@ -703,11 +767,14 @@ def run_batch(
             _notify_progress(
                 progress_callback,
                 phase="group_outputs",
-                message="Creating consolidated FFT tables and group plots...",
+                message=(
+                    "Creating consolidated FFT tables and group plots..."
+                    if save_processing_plots else "Creating consolidated FFT tables..."
+                ),
                 completed=total_files,
                 total=total_files,
             )
-            if SAVE_CSV_SUMMARIES:
+            if save_fft_tables:
                 participant_fft_path = output_path / "participant_fft_amplitudes.csv"
                 participant_frames = [
                     participant_spectra_to_dataframe((record,))
@@ -721,14 +788,14 @@ def run_batch(
                 logger.info(f"Participant FFT table saved to: {participant_fft_path}")
 
             groups = average_group_spectra(participant_spectra)
-            if SAVE_CSV_SUMMARIES:
+            if save_fft_tables:
                 group_fft_path = output_path / "group_fft_amplitudes.csv"
                 group_spectra_to_dataframe(groups).to_csv(group_fft_path, index=False)
                 group_fft_csv = str(group_fft_path)
                 group_fft_csv_status = "success"
                 logger.info(f"Group FFT table saved to: {group_fft_path}")
 
-            if SAVE_PLOTS:
+            if save_processing_plots:
                 from sssep_batch.analysis.plotting import (
                     fft_plot_stem, plot_spectrum, reserve_plot_path,
                 )
@@ -924,6 +991,30 @@ def run_batch(
                 group_output_error,
             )
 
+    workbook = ""
+    workbook_error = ""
+    ica_unavailable = sum(
+        result.get("status") == "success"
+        and result.get("ica_status") not in {"cleaned", "no_component_selected"}
+        for result in all_results
+    ) if selected_protocol.ocular_ica else 0
+    if options is not None:
+        _notify_progress(
+            progress_callback, phase="attention_results",
+            message="Calculating paired effects and writing the Excel workbook...",
+            completed=total_files, total=total_files,
+        )
+        try:
+            workbook = str(_write_combined_workbook(
+                output_path, options, indexed_attention, batch_summary, date_audit,
+                group_fft_csv, selected_protocol.ocular_ica, selected_plot_channel,
+            ))
+            logger.info("Combined results workbook saved to: %s", workbook)
+        except Exception as exc:
+            workbook_error = str(exc) or type(exc).__name__
+            (output_path / "WORKBOOK_ERROR.txt").write_text(traceback.format_exc(), encoding="utf-8")
+            logger.exception("Could not write the combined results workbook.")
+
     logger.info("=" * 78)
     logger.info("BATCH PROCESSING COMPLETE")
     logger.info("=" * 78)
@@ -936,6 +1027,7 @@ def run_batch(
             failed_count == 0
             and group_output_status != "failed"
             and not group_plot_errors
+            and not workbook_error
         )
         else "completed_with_failures"
     )
@@ -976,7 +1068,52 @@ def run_batch(
         "group_fft_csv_status": group_fft_csv_status,
         "group_output_error": group_output_error,
         "group_output_error_file": group_output_error_file,
+        "workbook": workbook,
+        "workbook_error": workbook_error,
+        "ica_unavailable": ica_unavailable,
+        "excluded_by_date": len(date_audit) - total_files if date_audit else 0,
     }
+
+
+def _write_combined_workbook(
+    output_path, options, attention_records, batch_summary, date_audit,
+    group_fft_csv, ocular_ica, plot_channel,
+):
+    """Assemble the per-recording audits and analysis tables for one workbook."""
+    from sssep_batch.analysis.attention import build_attention_tables
+    from sssep_batch.analysis.workbook import write_attention_workbook
+
+    participants = [record for record in attention_records if record is not None]
+    tables = build_attention_tables(participants, options)
+    tables["Recording Results"] = batch_summary
+    tables["Recording Selection"] = pd.DataFrame(date_audit)
+    if ocular_ica and "ica_reason" in batch_summary:
+        dispositions = batch_summary[["file_name", "ica_status", "ica_reason", "ica_components"]].copy()
+        dispositions["participant_id"] = dispositions.pop("file_name").map(lambda value: Path(value).stem)
+        paired_ica = tables["ICA Audit"].drop(columns="ica_status")
+        tables["ICA Audit"] = dispositions.merge(paired_ica, on="participant_id", how="left", validate="one_to_one")
+    if "summary_csv" in batch_summary:
+        trigger_reports = [
+            pd.read_csv(path)
+            for path in batch_summary["summary_csv"].dropna()
+            if path and Path(path).is_file()
+        ]
+        if trigger_reports:
+            tables["Trigger Summary"] = pd.concat(trigger_reports, ignore_index=True)
+    return write_attention_workbook(
+        output_path / "SSSEP Results.xlsx",
+        tables,
+        group_fft_csv=group_fft_csv or None,
+        metadata={
+            "Primary analysis frequency (Hz)": options.primary_hz,
+            "Secondary analysis frequency (Hz)": options.secondary_hz,
+            "Focus electrode": options.focus_channel,
+            "Group FFT figure electrode": plot_channel,
+            "Full participant FFT": "participant_fft_amplitudes.csv in the same run folder",
+            "Collected after": options.collected_after,
+            "Automatic ocular ICA": ocular_ica,
+        },
+    )
 
 
 def main() -> dict[str, object]:

@@ -11,7 +11,7 @@ PySide6 also presents the fullscreen participant task.
 
 | If you want to change… | Start here |
 | --- | --- |
-| Python environment or pinned libraries | [install.ps1](install.ps1) and [requirements.txt](requirements.txt) |
+| Windows setup, Python environment, or pinned libraries | [Setup Windows.cmd](<Setup Windows.cmd>), [install.ps1](install.ps1), and [requirements.txt](requirements.txt) |
 | Main launcher, File/View menus, BDF fields, or progress messages | [gui.py](sssep_batch/gui.py) |
 | File > Settings dialog, session fields, ROI selection, or participant text | [task_settings_gui.py](sssep_batch/task_settings_gui.py) |
 | Persistent preferences, validation, or legacy folder settings | [launcher_settings.py](sssep_batch/launcher_settings.py) |
@@ -32,8 +32,11 @@ PySide6 also presents the fullscreen participant task.
 | Electrode types, montage, or references | [preprocess/channels.py](sssep_batch/preprocess/channels.py) |
 | Filtering or resampling | [preprocess/filtering.py](sssep_batch/preprocess/filtering.py) |
 | Bad-channel detection or interpolation | [preprocess/bad_channels.py](sssep_batch/preprocess/bad_channels.py) |
+| Automatic ocular component detection and removal | [preprocess/ocular_ica.py](sssep_batch/preprocess/ocular_ica.py) |
 | Recorded trigger detection or trial windows | [events/](sssep_batch/events/) |
 | FFT calculation | [analysis/spectra.py](sssep_batch/analysis/spectra.py) |
+| Exact-frequency capture and paired attention statistics | [analysis/attention.py](sssep_batch/analysis/attention.py) and [analysis/_attention_statistics.py](sssep_batch/analysis/_attention_statistics.py) |
+| Combined Excel results and workbook-based figures | [analysis/workbook.py](sssep_batch/analysis/workbook.py) and [analysis/attention_figures.py](sssep_batch/analysis/attention_figures.py) |
 | Consolidated participant tables and equal-participant group averages | [analysis/grouping.py](sssep_batch/analysis/grouping.py) |
 | Reloading saved FFT CSVs, later ROI averaging, and scalp-map values | [analysis/saved_fft.py](sssep_batch/analysis/saved_fft.py) |
 | Writing later FFT and scalp-map PNGs | [analysis/saved_outputs.py](sssep_batch/analysis/saved_outputs.py) |
@@ -72,24 +75,28 @@ Escape aborts. TENS control stays outside this program. See
 
 Recording analysis:
 
-`entrypoint → File > Settings → four-code analysis protocol → batch → pipeline → preprocessing / events / FFT → participant outputs → group outputs`
+`entrypoint → Process Data → four-code analysis protocol → batch → recording pipeline → paired group analysis → workbook`
 
 The numerical order is load/montage → EXG reference/drop → filter → resample
-→ mark C4 bad → screen/interpolate → average reference → recorded events
+→ mark C4 bad → screen/interpolate → ocular ICA → average reference → recorded events
 → complete SSSEP epochs
 → remove the first 1.0 second of each epoch → trial mean within each participant
 and cue → per-electrode amplitude FFT. The default 6-second epoch therefore
 uses its final 5 seconds for the FFT. After all files finish, the batch
-averages participant amplitude spectra with equal participant weight. It writes
-consolidated participant and group FFT CSVs plus one selected-electrode PNG per
-cue at each level.
+averages participant amplitude spectra with equal participant weight. It saves
+compatibility FFT CSVs and combines the paired attention results, audits, and
+group FFTs in one workbook. The Generate Figures worker uses that workbook
+to save the standard PNGs to the chosen folder.
 
-New runs use `fpvs_amplitude_epoch_crop_c4_interp_v3`: the recorded C4 signal is
-excluded before automatic screening and interpolation, then reconstructed with
+The GUI requests `fpvs_amplitude_epoch_crop_c4_interp_ocular_ica_v4`. The recorded
+C4 signal is excluded before automatic screening and interpolation, then reconstructed with
 the other bad channels before average referencing. Successful interpolation
 retains C4 in outputs; failed interpolation leaves it excluded and logged.
-`config.py` owns this mandatory `FORCED_BAD_CHANNELS` policy. Earlier v2 saved
-results remain readable with their original method and values.
+`config.py` owns this mandatory `FORCED_BAD_CHANNELS` policy. ICA excludes
+reconstructed signals from fitting. Each recording carries an explicit ICA
+disposition. Paired ICA comparisons reuse the same recordings, channels, and
+trials. Direct compatibility calls can still run v3, and the saved plotter
+accepts earlier v2 and v3 exports.
 
 Saved-result plotting is separate:
 
@@ -106,7 +113,6 @@ CSV/Excel copies or subfolders. Reserve filenames exclusively and add numbered
 suffixes for repeats; on failure remove only that attempt's PNG, never the
 shared folder or earlier outputs. The canonical FFT CSVs retain all amplitudes,
 provenance, and participant counts. Omission warnings remain in the GUI.
-Hemisphere comparisons and statistics remain external.
 
 The independent [research reproduction scripts](research/README.md) each embed
 the fixed C4-reconstructed recording method and their own analysis/plotting code.
@@ -130,7 +136,7 @@ Scalp-map names retain their frequency, and old exports are not renamed.
   Plots** and a `QStackedWidget`, not main workflow tabs. The home shows only
   its NERD Lab SSSEP Task title, Start SSSEP Task button, and settings hint.
   Experiment fields and analysis defaults live in File > Settings. Process Data
-  also provides the processing-plot electrode selector in its FFT output card;
+  also provides the group FFT figure electrode in its Attention analysis card;
   direct changes atomically save the shared preference before applying it and
   stay synchronized with Settings. Disable this selector while a task or worker
   is active or saved preferences need review. A failed save retains the previous

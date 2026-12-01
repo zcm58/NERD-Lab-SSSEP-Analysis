@@ -10,7 +10,8 @@ import pytest
 
 import sssep_batch.pipeline as pipeline
 from sssep_batch.experiment.models import CueTriggerCodes, analysis_protocol_for_task
-from sssep_batch.models import AnalysisProtocol, AnalysisTrigger
+from sssep_batch.models import AnalysisProtocol, AnalysisTrigger, AttentionOptions
+from sssep_batch.preprocess.ocular_ica import OcularICAOutcome
 
 
 def task_protocol() -> AnalysisProtocol:
@@ -39,6 +40,92 @@ def make_recording(*, active=True, active_codes=(1, 2, 3, 4)):
     return mne.io.RawArray(
         data, mne.create_info(names, sfreq, ["eeg"] * 66 + ["stim"]), verbose=False
     )
+
+
+@pytest.mark.parametrize("status, multiplier", [("cleaned", 0.5), ("blocked", 1.0)])
+def test_pipeline_reports_the_ica_policy_and_keeps_uncleaned_fallback(
+    monkeypatch, tmp_path, status, multiplier,
+):
+    monkeypatch.setattr(pipeline, "load_bdf", lambda *args: make_recording())
+    monkeypatch.setattr(pipeline, "SAVE_PLOTS", False)
+
+    def apply_ica(raw, repaired, output_folder, log):
+        assert repaired and "C4" in repaired
+        if status == "blocked":
+            return OcularICAOutcome(status, "Frontal proxy unavailable.")
+        cleaned = raw.copy()
+        cleaned._data[mne.pick_types(cleaned.info, eeg=True)] *= multiplier
+        return OcularICAOutcome(status, "Selected components were removed.", (2,), cleaned)
+
+    monkeypatch.setattr(pipeline, "apply_ocular_ica", apply_ica)
+    original = pipeline.process_one_bdf("original.bdf", tmp_path, analysis_protocol=task_protocol())
+    output = pipeline.process_one_bdf(
+        "result.bdf", tmp_path, analysis_protocol=replace(task_protocol(), ocular_ica=True),
+    )
+
+    assert original["status"] == output["status"] == "success"
+    assert original["processing_method"] == pipeline.PROCESSING_METHOD
+    assert output["processing_method"] == pipeline.OCULAR_ICA_PROCESSING_METHOD
+    assert output["ica_status"] == status
+    row = pd.read_csv(output["summary_csv"]).iloc[0]
+    assert row.ica_status == status
+    for legacy_record, result_record in zip(original["_participant_spectra"], output["_participant_spectra"], strict=True):
+        np.testing.assert_allclose(
+            result_record.spectrum.amplitude_uv,
+            legacy_record.spectrum.amplitude_uv * multiplier,
+            rtol=1e-12, atol=1e-12,
+        )
+        assert result_record.spectrum.method == pipeline.OCULAR_ICA_PROCESSING_METHOD
+    report = (Path(output["output_folder"]) / "result_processing_report.txt").read_text()
+    assert f"Ocular ICA: {status}" in report
+    assert f"Processing method: {pipeline.OCULAR_ICA_PROCESSING_METHOD}" in report
+
+
+@pytest.mark.parametrize("status", ["cleaned", "no_component_selected", "blocked"])
+def test_attention_hook_uses_matched_average_references_and_skips_participant_plots(
+    monkeypatch, tmp_path, status,
+):
+    codes = (11, 12, 21, 22)
+    monkeypatch.setattr(pipeline, "load_bdf", lambda *_: make_recording(active_codes=codes))
+    monkeypatch.setattr(pipeline, "SAVE_PLOTS", True)
+    plotted = []
+    monkeypatch.setattr(pipeline, "plot_spectrum", lambda **kwargs: plotted.append(kwargs))
+
+    def fake_ica(raw, *_):
+        cleaned = raw.copy() if status == "cleaned" else None
+        return OcularICAOutcome(status, "Synthetic test", cleaned_raw=cleaned)
+
+    attention_recording = object()
+
+    def collect(participant, protocol, before, after, events, channels, *, ica_status):
+        assert participant == "attention"
+        assert set(events[:, 2]) == {*codes, 100}
+        np.testing.assert_allclose(before.get_data(picks=channels).mean(axis=0), 0, atol=1e-19)
+        if status == "cleaned":
+            assert after is not before
+            np.testing.assert_array_equal(before.get_data(picks=["Status"]), after.get_data(picks=["Status"]))
+            np.testing.assert_array_equal(before.get_data(picks=channels), after.get_data(picks=channels))
+        elif status == "no_component_selected":
+            assert after is before
+        else:
+            assert after is None
+        assert ica_status == status
+        return attention_recording
+
+    monkeypatch.setattr(pipeline, "apply_ocular_ica", fake_ica)
+    monkeypatch.setattr(pipeline, "collect_attention", collect)
+    protocol = replace(
+        task_protocol(),
+        active_triggers=tuple(AnalysisTrigger(code, f"Cue {code}", 26.0) for code in codes),
+        ocular_ica=True,
+        attention=AttentionOptions(25.47, 26.36, "C3"),
+    )
+    output = pipeline.process_one_bdf("attention.bdf", tmp_path, analysis_protocol=protocol)
+
+    assert output["status"] == "success", output
+    assert output["_attention_recording"] is attention_recording
+    assert output["participant_plot_count"] == 0
+    assert plotted == []
 
 
 def test_pipeline_uses_fpvs_order_and_creates_one_plot_per_cue(monkeypatch, tmp_path):

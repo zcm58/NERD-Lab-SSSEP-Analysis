@@ -1,10 +1,28 @@
 """Read the same BioSemi channel subset as FPVS Toolbox's active loader."""
 
+from datetime import date
 from pathlib import Path
 
 import mne
 
 from sssep_batch.config import REFERENCE_CHANNELS, SCALP_CHANNEL_COUNT, STIM_CHANNEL
+
+
+def bdf_recording_date(bdf_path: str | Path) -> date:
+    """Read the local acquisition date in the fixed BDF header."""
+    with Path(bdf_path).open("rb") as recording:
+        header = recording.read(256)
+    if len(header) != 256:
+        raise ValueError("The BDF header is incomplete.")
+    if header[:8] != b"\xffBIOSEMI":
+        raise ValueError("The file does not have a BioSemi BDF header.")
+    text = header[168:176].decode("ascii")
+    parts = text.split(".")
+    if len(parts) != 3 or any(len(part) != 2 or not part.isdecimal() for part in parts):
+        raise ValueError("Expected a BDF acquisition date in DD.MM.YY format.")
+    day, month, short_year = map(int, parts)
+    year = (1900 if short_year >= 85 else 2000) + short_year
+    return date(year, month, day)
 
 
 def load_bdf(bdf_path: str | Path) -> mne.io.BaseRaw:

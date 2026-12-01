@@ -7,6 +7,7 @@ FFT amplitudes, and `ParticipantSpectrum` for one participant/event result.
 """
 
 from dataclasses import dataclass
+from datetime import date
 from math import isfinite
 
 import numpy as np
@@ -74,6 +75,44 @@ class AnalysisTrigger:
 
 
 @dataclass(frozen=True, slots=True)
+class AttentionOptions:
+    """Settings for the paired, exact-frequency workbook analysis."""
+
+    primary_hz: float
+    secondary_hz: float | None
+    focus_channel: str
+    collected_after: date | None = None
+
+    def __post_init__(self) -> None:
+        low, high = _target_frequency_bounds()
+        # The exact-frequency analysis uses sidebands up to 2.4 Hz away.
+        low, high = low + 2.4, high - 2.4
+        for name, frequency in (("Primary", self.primary_hz), ("Secondary", self.secondary_hz)):
+            if name == "Secondary" and frequency is None:
+                continue
+            if (
+                isinstance(frequency, bool)
+                or not isinstance(frequency, (float, int))
+                or not isfinite(frequency)
+                or not low <= frequency <= high
+            ):
+                raise ValueError(
+                    f"{name} analysis frequency must be between {low:g} and {high:g} Hz "
+                    "to leave room for the spectral background."
+                )
+        if self.primary_hz == self.secondary_hz:
+            raise ValueError("Choose distinct primary and secondary analysis frequencies.")
+        if not isinstance(self.focus_channel, str) or not self.focus_channel.strip():
+            raise ValueError("Choose a focus electrode for the frequency check.")
+        if self.collected_after is not None and type(self.collected_after) is not date:
+            raise TypeError("The recording cutoff must be a calendar date.")
+        object.__setattr__(self, "focus_channel", self.focus_channel.strip())
+        object.__setattr__(self, "primary_hz", float(self.primary_hz))
+        if self.secondary_hz is not None:
+            object.__setattr__(self, "secondary_hz", float(self.secondary_hz))
+
+
+@dataclass(frozen=True, slots=True)
 class AnalysisProtocol:
     """Event definitions and timing used for one recording-analysis batch."""
 
@@ -83,6 +122,8 @@ class AnalysisProtocol:
     baseline_event_code: int
     baseline_label: str = "Gap/Break"
     analyze_baseline: bool = True
+    ocular_ica: bool = False
+    attention: AttentionOptions | None = None
 
     def __post_init__(self) -> None:
         if not self.active_triggers or not all(
@@ -118,6 +159,13 @@ class AnalysisProtocol:
             raise ValueError("baseline_label must be non-empty.")
         if not isinstance(self.analyze_baseline, bool):
             raise TypeError("analyze_baseline must be True or False.")
+        if not isinstance(self.ocular_ica, bool):
+            raise TypeError("ocular_ica must be True or False.")
+        if self.attention is not None:
+            if not isinstance(self.attention, AttentionOptions):
+                raise TypeError("attention must be AttentionOptions or None.")
+            if set(codes) != {11, 12, 21, 22}:
+                raise ValueError("Paired attention analysis requires trigger codes 11, 12, 21, and 22.")
         object.__setattr__(self, "event_duration_sec", float(self.event_duration_sec))
         object.__setattr__(self, "baseline_label", self.baseline_label.strip())
 

@@ -10,9 +10,14 @@ new recording analysis before the final average reference. The Toolbox is a
 reference for verification, not a runtime dependency. SSSEP still runs locally
 from `main.py` in PyCharm.
 
+The normal Process Data workflow uses
+`fpvs_amplitude_epoch_crop_c4_interp_ocular_ica_v4`. It adds the automatic ICA
+policy below and retains the same trial-averaged FFT calculation. Direct
+programmatic calls default to v3 for numerical parity.
+
 Earlier `fpvs_amplitude_epoch_crop_v2` results remain readable for saved plotting.
 Their recorded method is preserved; loading them does not repair their C4 data.
-Keep v2 and v3 runs separate when comparing results.
+Keep the method and ICA outcome in view when comparing runs.
 
 The reference source files are:
 
@@ -26,6 +31,8 @@ The reference source files are:
 `tests/test_fpvs_reference_parity.py` checks normalized source hashes before
 using the reference loader, preprocessor, and FFT expressions. If the source
 changes, the test fails rather than silently accepting a different reference.
+In the rewritten FPVS history, commit
+`42c7c34b54a103145a32f6016b27a3e580ee6809` contains the same four checked sources.
 
 ## Exact numerical processing
 
@@ -62,9 +69,9 @@ changes, the test fails rather than silently accepting a different reference.
    channels. Interpolate C4 and all other marked bads together with the algorithm
    below. This replaces C4's recorded samples while retaining its electrode
    label. The source BDF is never modified.
-7. **Final reference:** Create the average EEG reference projection and apply
-   it after interpolation. All retained good EEG electrodes contribute; the
-   later plotting ROI does not define this reference.
+7. **Final reference:** In v4, run the ocular ICA policy below before the final
+   reference. Then create and apply the average EEG reference projection.
+   All retained good EEG electrodes contribute to this reference.
 8. **Events and complete SSSEP epochs:** Find events on the final grid with
    `shortest_event=1` and MNE's other defaults, including its default transition
    rule. No custom trigger mask is added. If Status extraction raises, use
@@ -147,13 +154,58 @@ is disabled. `bad_channel_metrics.csv` records `bad_by_policy` separately from
 
 No automatic participant exclusion or broader FPVS QC workflow has been added.
 
+## Automatic ocular ICA
+
+The v4 policy fits MNE FastICA on a continuous EEG copy high-passed at 1 Hz.
+At 256 Hz the fit uses every second sample. Repaired and unresolved electrodes
+are excluded, including reconstructed C4. The fit uses seed 97, 20 components
+and at most 400 iterations. A nonconverged 20-component fit is retried with
+12 components when enough measured EEG channels are available.
+
+The available Fp1/AF7 and Fp2/AF8 electrodes form left and right frontal proxies.
+Their mean and half difference score vertical and horizontal activity. Eligible
+components have an absolute 1–10 Hz proxy correlation of at least 0.55, at least
+70% of their 1–45 Hz power in 1–10 Hz, and an anterior map peak with at least
+35% of squared loadings over the anterior electrodes. The map proxy must be
+stronger in the matched direction. Select at most the strongest eligible
+component per proxy. The fit and selection use continuous data across cues.
+The training high-pass follows the ICA preparation described in
+[Winkler et al. (2015)](https://pubmed.ncbi.nlm.nih.gov/26737196/), and the
+scalp proxies follow the approach described in the
+[MNE ICA tutorial](https://mne.tools/1.9/auto_tutorials/preprocessing/40_artifact_correction_ica.html#using-a-simulated-channel-to-select-ica-components).
+
+Apply selected exclusions to a copy of the original analysis-band recording,
+then reinterpolate repaired channels from the cleaned measured channels and
+apply the usual average reference. BioSemi Status samples and the original BDF
+are preserved. A valid fit with no selected component leaves the analyzed EEG
+unchanged. A blocked, nonconverged, or rejected fit uses the uncleaned recording
+and reports why. The v4 method identifies the requested policy. The per-recording
+report and CSV identify whether components were actually removed, and the
+component score table records the decision when scoring completed.
+
+## Paired attention analysis
+
+Process Data computes separate exact-frequency amplitude, regional, whole-scalp,
+and focus-electrode comparisons for the two cue families. Equal participant
+weight applies to paired effects. Supported standard recordings reserve four
+balanced 32-second windows per condition, leaving 22 complete trials per cue.
+Other trial layouts use documented, equal cue counts. The ICA sensitivity uses
+the same cue samples and electrodes for eligible before/after comparisons.
+Unavailable ICA measurements remain identifiable in the workbook.
+
+The separate attention calculation compares mean trial magnitudes and cue-locked
+amplitudes. It includes rectangular and Hann focus spectra and the voltage-domain
+local C3 comparison when applicable. These estimates and figures do not replace
+the conventional amplitude FFT or the saved plotting CSVs. The date filter uses
+the acquisition date in each BDF header.
+
 ## SSSEP-specific boundaries
 
 Parity means identical preprocessing and per-electrode amplitude FFT
 calculation for identical input data, settings, electrode labels, and samples
 supplied to the FFT. These experiment-specific choices remain:
 
-- C4 reconstruction is applied in every new analysis under the v3 method.
+- C4 reconstruction is applied in every new analysis under v3 and v4.
   Reference comparisons must use the same bad-channel selection, or explicitly
   disable the SSSEP policy to isolate the shared FPVS calculations. The FFT
   arithmetic and equal-participant group weighting are unchanged by this rule.
@@ -214,13 +266,18 @@ active epochs is reported as failed.
 - The group CSV's baseline row uses all available participant baselines. A cue
   plot instead uses a cue-matched baseline cohort and omits the baseline line
   if any cue contributor lacks matching selected-electrode data.
-- Each participant folder contains one selected-electrode amplitude PNG per
-  usable cue under `plots/`. `group_plots/` contains the group equivalents.
+- Conventional plot-enabled batches put one selected-electrode amplitude PNG
+  per usable cue under each participant's `plots/`. `group_plots/` contains the
+  group equivalents.
   FFT PNGs use `Condition_ROI_FFT_Amplitude.png`, with the full condition label
   and selected electrode as the ROI; spaces become underscores and repeated
   names receive numbered suffixes. If the selected electrode
   is unavailable, only the affected plot is skipped; spectra and participant
   counts remain available.
+- Paired attention batches write `SSSEP Results.xlsx` with results, recording
+  and trial audits, and full group FFT spectra. Full participant spectra stay in
+  `participant_fft_amplitudes.csv` in the same run folder. Use **Generate Figures**
+  to export figures from the workbook after processing.
 - **View > Generate FFT Plots** reloads `participant_fft_amplitudes.csv` after the
   parity-checked FFT is complete. Electrode/ROI curves and raw-amplitude scalp
   maps are downstream displays: they do not alter preprocessing or FFT values.
@@ -239,9 +296,10 @@ active epochs is reported as failed.
   `20 * log10(ratio)`. Missing active/baseline measurements remain unavailable.
 - Old power and Welch outputs are retired. Do not combine them with the new
   amplitudes. Rerun recordings under the same new settings for comparisons.
-- The v3 method name identifies mandatory C4 reconstruction. Earlier v2 CSVs
-  keep their original method and amplitudes when reopened. A new v3 batch uses
-  a fresh run folder; it does not overwrite or silently update an earlier run.
+- The v3 method name identifies mandatory C4 reconstruction. The v4 method
+  additionally identifies automatic ocular ICA. Saved v2, v3, and v4 FFT CSVs
+  keep their original methods and amplitudes when reopened. New runs use fresh
+  folders and preserve earlier results.
 
 ## Verification and reproducibility
 

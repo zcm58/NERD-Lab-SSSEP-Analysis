@@ -145,7 +145,7 @@ class TaskSettingsDialog(QDialog):
         self.save_folders_checkbox.setChecked(remember_folders)
         analysis_card = SectionCard("Recording analysis")
         analysis_form = make_form()
-        analysis_form.addRow("Electrode for processing plots", self.plot_channel_combo)
+        analysis_form.addRow("Group FFT figure electrode", self.plot_channel_combo)
         analysis_form.addRow(
             "TENS Unit Stimulation Frequency (Hz)", self.stimulation_frequency_edit
         )

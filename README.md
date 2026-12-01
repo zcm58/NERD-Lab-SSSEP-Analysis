@@ -2,21 +2,18 @@
 
 Run the SSSEP attention task and analyze its BioSemi `.bdf` recordings from one
 simple program. The task shows fullscreen body-part prompts and sends trigger
-codes to BioSemi. For each participant, the analysis averages all usable epochs
-with the same trigger code before the FFT. The default epoch is 6 seconds;
-the FFT uses its final 5 seconds after removing the first 1.0 second. The program
-creates one graph per trigger code for the selected electrode, then creates
-the same graphs for the group.
+codes to BioSemi. The analysis applies automatic ocular ICA and tests paired cue
+differences in amplitude, scalp distribution, and frequency specificity.
 
 TENS stimulation is controlled outside this program.
 
 ## Start here
 
-1. **First time?** Follow the [installation guide](docs/installation.md).
+1. **First time?** Follow the [installation guide](docs/installation.md) and double-click **Setup Windows.cmd**.
 2. **Running the study or analysis?** Follow the [user guide](docs/user-guide.md).
 3. **Something went wrong?** See [troubleshooting](docs/troubleshooting.md).
 
-Once set up, right-click [main.py](main.py) in PyCharm and choose **Run**. The
+Once set up, run **SSSEP** in PyCharm or right-click [main.py](main.py) and choose **Run**. The
 launcher opens the task home. Use **View** to switch workflows:
 
 - **SSSEP Task** has one **Start SSSEP Task** button. Each experiment
@@ -26,8 +23,10 @@ launcher opens the task home. Use **View** to switch workflows:
   with at most two identical prompts in a row, breaks, and optional countdowns.
   BioSemi markers use fixed `COM3`; confirmed test
   mode skips both participant information and markers.
-- **Process Data** processes saved `.bdf` files and creates FFT results. Choose
-  the electrode for its PNG plots directly in the **FFT output** card.
+- **Process Data** processes saved `.bdf` files and writes one **SSSEP Results.xlsx**
+  workbook. It defaults to 25.47 and 26.36 Hz with C3 as the focus electrode.
+  Use **Generate Figures** on the same page to export the standard figures
+  from the workbook to a folder you choose.
 - **Generate FFT Plots** reopens an earlier FFT CSV to make participant/group
   electrode or ROI plots and scalp maps without processing the BDF files again.
   Define separate electrodes or ROIs through **File > Settings > Regions of
@@ -40,13 +39,12 @@ Settings**. Click **Save** to keep changes after closing the app. The default
 is 60 epochs per condition, or 120 overall (30 per prompt), with 2-second breaks.
 Analysis uses both conditions' fixed codes; match the duration and count to your recordings.
 
-Use one `.bdf` file per participant in an analysis batch. Each run saves one
-consolidated participant FFT CSV and one group FFT CSV, both readable in Excel.
-Later plot exports save only PNG images directly in `saved_fft_plots`.
-`participant_fft_amplitudes.csv` is the reusable source for later plots.
-It keeps the pipeline version and settings needed to validate a later reload.
-**Generate FFT Plots** loads the selected results automatically. The TENS
-frequency defaults to **26 Hz** and is marked by a labeled dashed line on FFT plots.
+Use one `.bdf` file per participant in an analysis batch. An optional date cutoff
+uses the acquisition date in the BDF header. The workbook contains paired tests,
+cue values, ICA decisions, and group FFTs. Full participant FFTs remain in
+`participant_fft_amplitudes.csv` for custom plotting with **Generate FFT Plots**.
+The FFT marker in Settings defaults to **26 Hz** and is independent of the
+exact frequencies tested for attention.
 
 ## Where things live
 
@@ -63,7 +61,7 @@ Keep EEG data, task logs, and results **outside this project folder**. Analysis
 runs use new result folders so earlier results stay intact.
 
 For code changes, use the [code map and testing steps](architecture.md).
-The analysis method follows the FPVS Toolbox while keeping SSSEP trial timing;
+The recording preprocessing and amplitude FFT build on the FPVS Toolbox;
 see [method and verification details](docs/fpvs-parity.md).
 
 Standalone scripts for the two exploratory attention comparisons, with separate

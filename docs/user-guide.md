@@ -71,59 +71,44 @@ without demographics.
 ## Analyze recordings
 
 1. In **File > Settings**, match the epoch duration and per-condition count to
-   the recordings. Choose the optional **TENS Unit Stimulation Frequency (Hz)**,
-   then save. The default is **26 Hz**; change it
-   to match the TENS unit, or leave it blank if unknown.
-2. Choose **View > Process Data**. In **FFT output**, choose **Electrode for
-   processing plots**. The selection is saved automatically and also appears
-   in **File > Settings**.
-3. Choose the folder directly containing the `.bdf` files. Subfolders are not
-   searched. Include one `.bdf` file per participant in the batch. The filename
-   without `.bdf` becomes the participant ID in the results.
-4. Choose a results folder outside the project.
-5. Click **Process Data** and leave the program open until it finishes.
-6. Click **View Output**.
+   recordings. Set the optional **TENS Unit Stimulation Frequency (Hz)** FFT
+   marker, which defaults to 26 Hz, and save.
+2. Open **View > Process Data**. Choose the folder that directly contains the
+   BDF files and a results folder outside the project. Use one BDF per
+   participant. Its filename supplies the participant ID.
+3. Set the exact frequencies to test, the focus electrode, and the group FFT
+   figure electrode. The defaults are 25.47 Hz, 26.36 Hz, C3, and Cz. Clear
+   the secondary frequency for a one-frequency run.
+4. To restrict enrollment by acquisition date, enter **Recordings collected
+   after** as `YYYY-MM-DD`. Enter `2026-10-10` for recordings from October 11
+   onward. Leave it blank to include all BDF files. The cutoff uses the date
+   inside each recording.
+5. Click **Process Data**. When it finishes, click **View Output** and open
+   **SSSEP Results.xlsx** from the new run folder.
+6. Click **Generate Figures** and choose where to save the PNGs. The button
+   uses the workbook from the completed run. After reopening the launcher, pick
+   a saved workbook first. Repeated exports add numbered suffixes.
 
-Analysis includes all four trigger codes from both conditions. The optional
-stimulation frequency must be inside the usable plot, filter, and FFT range
-(3–50 Hz by default). The full FFT is saved even when frequency is blank.
+Start with **Read Me** in the workbook. Positive cue differences indicate higher
+values for the left-hand cue in family 1 and higher values for the right-hand
+cue in family 2. **Tests** reports the scalp-shape, whole-scalp SNR, and regional
+tests. **Electrodes**, **Regions**, and **Focus Contrasts** show the directions
+and confidence intervals. **Trial Selection** and **ICA Audit** identify
+the recordings behind the estimates and show whether a matched ICA comparison
+was possible. The PNGs show cue means, scalp differences, frequency specificity,
+and before/after ICA sensitivity where those comparisons are available.
 
-Every new analysis reconstructs C4 from the other usable scalp electrodes before
-average referencing. The recorded C4 signal is excluded first, so it cannot
-contaminate the reference or reconstruction of other bad channels. Check the
-processing report and `bad_channel_metrics.csv` for the outcome. Earlier runs
-retain their original data; reprocess recordings to apply this correction.
+Automatic ocular ICA uses frontal scalp activity to identify blinks and eye
+movements. The audit records which components were removed and explains when a
+recording could only be included before ICA. A cue difference that survives
+cleaning can still have a different artifact source.
 
-Each analysis run gets a folder named with its date and 24-hour start time, such
-as `2026-09-01 @ 10h23`. If another run starts in the same minute, its folder
-ends in ` (2)`. Start with `batch_processing_summary.csv`. The run also contains:
-
-- `participant_fft_amplitudes.csv`: every participant, trigger code, frequency, and
-  usable electrode in one table.
-- `group_fft_amplitudes.csv`: group mean amplitudes and the number of
-  participants contributing to each electrode.
-- One participant PNG per usable trigger code in that participant's `plots` folder.
-- One group PNG per usable trigger code in `group_plots`.
-- Each participant folder also keeps its event summary and processing report.
-
-Recording analysis writes CSV files that you can open in Excel. Read warnings
-even when a recording says `success`.
-
-For each participant, all usable epochs with the same trigger code are averaged
-together in the time domain before the FFT. Before that average, the analysis
-removes the first 1.0 second from every complete epoch, with no end crop. With the
-default 6-second epoch, the FFT uses the final 5 seconds. The group result then gives
-each participant's amplitude spectrum equal weight, regardless of how many
-usable epochs that participant had. Each PNG shows the electrode selected in
-the launcher. Changing that selection does not change the full-electrode CSV
-data.
-
-If the selected electrode is unusable for one participant, that participant's
-PNG is skipped and that participant does not contribute to the group curve for
-that electrode. The group CSV reports how many participants contributed. A
-For a legacy protocol with a separately measured, full-length Gap/Break baseline,
-the overlay uses the same participants as the displayed trigger code's spectrum.
-The current task's code-`100` intervals are delimiters and are not baseline FFTs.
+Every new analysis reconstructs C4 from the other usable scalp electrodes.
+The conventional FFT averages same-cue waveforms after discarding the first
+second of every complete epoch. The group FFT gives each participant equal
+weight. Full participant FFTs remain in `participant_fft_amplitudes.csv` for
+custom plots. Each recording keeps its processing report, trigger summary, and
+bad-channel results alongside the workbook.
 
 ## Plot saved FFT results
 
@@ -205,8 +190,6 @@ count can differ by electrode; the original `group_fft_amplitudes.csv` retains
 these counts. Labels with no montage coordinates are listed in the results
 box and left off the map; their values remain in the original FFT CSVs. No
 missing value is replaced with zero.
-
-Hemisphere comparisons and statistics remain outside this package.
 
 For the processing method, see [FPVS parity](fpvs-parity.md). For code changes,
 see the [code map](../architecture.md).

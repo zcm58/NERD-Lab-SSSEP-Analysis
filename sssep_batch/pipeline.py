@@ -1,7 +1,7 @@
-"""FPVS-equivalent preprocessing and amplitude FFT on SSSEP trials.
+"""Preprocess an SSSEP recording and calculate trial-averaged amplitudes.
 
-SSSEP onset codes and trial durations remain experiment-specific. Preprocessing
-and each electrode's amplitude FFT follow the pinned FPVS reference.
+The optional ocular ICA policy runs before the final average reference. The
+trial-averaged FFT follows the pinned FPVS reference in either case.
 """
 
 import traceback
@@ -9,6 +9,7 @@ from pathlib import Path
 
 import numpy as np
 
+from sssep_batch.analysis.attention import collect_attention
 from sssep_batch.analysis.metrics import add_baseline_comparison, extract_target_metrics
 from sssep_batch.analysis.plotting import fft_plot_stem, plot_spectrum, reserve_plot_path
 from sssep_batch.analysis.protocol import default_analysis_protocol
@@ -18,8 +19,8 @@ from sssep_batch.analysis.spectra import (
 )
 from sssep_batch.config import (
     DOWNSAMPLE_RATE, FFT_CROP_END_SEC, FFT_CROP_START_SEC, FPVS_REFERENCE_COMMIT,
-    HIGHCUT, INCLUDE_POST_STIMULUS, LOWCUT, POST_EVENT_SEC_IF_INCLUDED,
-    PRE_EVENT_SEC, PLOT_CHANNEL, PROCESSING_METHOD, SAVE_PLOTS,
+    HIGHCUT, INCLUDE_POST_STIMULUS, LOWCUT, OCULAR_ICA_PROCESSING_METHOD,
+    POST_EVENT_SEC_IF_INCLUDED, PRE_EVENT_SEC, PLOT_CHANNEL, PROCESSING_METHOD, SAVE_PLOTS,
 )
 from sssep_batch.events.epochs import extract_epochs_for_code
 from sssep_batch.events.status import find_status_events, parse_trigger_label
@@ -37,6 +38,7 @@ from sssep_batch.preprocess.channels import (
 from sssep_batch.preprocess.filtering import (
     apply_basic_fir_filter, downsample_if_needed, validate_filter_settings,
 )
+from sssep_batch.preprocess.ocular_ica import apply_ocular_ica
 
 
 def process_one_bdf(
@@ -55,12 +57,18 @@ def process_one_bdf(
     report_lines: list[str] = []
     log_func = make_file_log_func(report_lines)
     stage = "loading_bdf"
+    processing_method = PROCESSING_METHOD
+    ica_audit = {"ica_status": "disabled", "ica_reason": "", "ica_components": ""}
 
     try:
         stage = "validating_analysis_protocol"
         protocol = analysis_protocol or default_analysis_protocol()
         if not isinstance(protocol, AnalysisProtocol):
             raise RuntimeError("analysis_protocol must be an AnalysisProtocol value.")
+        if protocol.ocular_ica:
+            processing_method = OCULAR_ICA_PROCESSING_METHOD
+            ica_audit["ica_status"] = "not_reached"
+        save_participant_plots = SAVE_PLOTS and protocol.attention is None
 
         stage = "validating_plot_channel"
         if not isinstance(plot_channel, str) or not plot_channel.strip():
@@ -71,7 +79,7 @@ def process_one_bdf(
 
         stage = "loading_bdf"
         log_func(f"Processing: {bdf_path.name}")
-        log_func(f"Method: {PROCESSING_METHOD}; FPVS reference: {FPVS_REFERENCE_COMMIT}")
+        log_func(f"Method: {processing_method}; FPVS reference: {FPVS_REFERENCE_COMMIT}")
         raw = load_bdf(bdf_path)
         original_sfreq = float(raw.info["sfreq"])
         log_func(f"Loaded {len(raw.ch_names)} channels at {original_sfreq:g} Hz.")
@@ -102,8 +110,28 @@ def process_one_bdf(
             raw, bdf_path.name, output_folder, log_func,
         )
         n_bad = int(bad_metrics["bad_by_kurtosis"].sum()) if not bad_metrics.empty else 0
+
+        raw_before_ica = raw if protocol.attention is not None else None
+        if protocol.ocular_ica:
+            stage = "ocular_ica"
+            repaired = (
+                tuple(bad_metrics.loc[bad_metrics["interpolated"], "channel"])
+                if not bad_metrics.empty else ()
+            )
+            outcome = apply_ocular_ica(raw, repaired, output_folder, log_func)
+            ica_audit.update(
+                ica_status=outcome.status, ica_reason=outcome.reason,
+                ica_components=";".join(map(str, outcome.components)),
+            )
+            if outcome.cleaned_raw is not None:
+                raw = outcome.cleaned_raw
+            warning = "WARNING: " if outcome.status not in {"cleaned", "no_component_selected"} else ""
+            log_func(f"{warning}Ocular ICA outcome {outcome.status}: {outcome.reason}")
+
         stage = "final_average_reference"
         apply_final_average_reference(raw, bdf_path.name, log_func)
+        if raw_before_ica is not None and raw_before_ica is not raw:
+            apply_final_average_reference(raw_before_ica, bdf_path.name, log_func)
 
         # Match FPVS's event detection on the final sampling grid.
         stage = "status_event_detection"
@@ -124,9 +152,9 @@ def process_one_bdf(
         channel_indices = [fft_channels.index(ch) for ch in analysis_channels]
         log_func(f"FFT electrodes ({len(fft_channels)}): {fft_channels}")
         log_func(f"Amplitude summary electrodes ({len(analysis_channels)}): {analysis_channels}")
-        if SAVE_PLOTS and plot_channel_available:
+        if save_participant_plots and plot_channel_available:
             log_func(f"Amplitude plot electrode: {plot_channel}")
-        elif SAVE_PLOTS:
+        elif save_participant_plots:
             log_func(
                 f"WARNING: Plot electrode {plot_channel!r} is unavailable or remains "
                 "marked bad in this recording. FFT tables and summaries will be "
@@ -190,6 +218,7 @@ def process_one_bdf(
         summary_rows = []
         participant_spectra: list[ParticipantSpectrum] = []
         if baseline_fft is not None:
+            baseline_fft.method = processing_method
             participant_spectra.append(
                 ParticipantSpectrum(
                     participant_id=file_stem,
@@ -232,7 +261,7 @@ def process_one_bdf(
                     f"{protocol.expected_repetitions_per_trigger} epochs; found {n_epochs}."
                 )
             row = {
-                "file_name": bdf_path.name, "processing_method": PROCESSING_METHOD,
+                "file_name": bdf_path.name, "processing_method": processing_method,
                 "fpvs_reference_commit": FPVS_REFERENCE_COMMIT,
                 "trigger_code": code, "trigger_label": label,
                 "condition": condition, "finger": finger,
@@ -257,6 +286,8 @@ def process_one_bdf(
                 "fir_edge_margin_samples": 0, "fir_edge_margin_sec": 0.0,
                 "status": "success" if n_epochs else "no_complete_epochs",
             }
+            if protocol.ocular_ica:
+                row.update(ica_audit)
             stage = "active_fft_window_cropping"
             fft_epochs = crop_epochs_for_fft(epoch_set.epochs, final_sfreq)
             stage = "active_fft_calculation"
@@ -275,6 +306,7 @@ def process_one_bdf(
             summary_rows.append(row)
             if spectrum is None:
                 continue
+            spectrum.method = processing_method
 
             participant_spectra.append(
                 ParticipantSpectrum(
@@ -295,7 +327,7 @@ def process_one_bdf(
                     fft_crop_end_sec=FFT_CROP_END_SEC,
                 )
             )
-            if SAVE_PLOTS and plot_channel_available:
+            if save_participant_plots and plot_channel_available:
                 plot_path = None
                 try:
                     plot_path = reserve_plot_path(
@@ -333,6 +365,16 @@ def process_one_bdf(
             f"Created {plotted} participant amplitude plot(s), one per usable trigger code; "
             f"{plot_failures} plot(s) failed."
         )
+        attention_recording = None
+        if protocol.attention is not None:
+            stage = "attention_analysis"
+            raw_after_ica = (
+                raw if ica_audit["ica_status"] in {"cleaned", "no_component_selected"} else None
+            )
+            attention_recording = collect_attention(
+                file_stem, protocol, raw_before_ica, raw_after_ica, intended_events,
+                tuple(fft_channels), ica_status=ica_audit["ica_status"],
+            )
         stage = "saving_outputs"
         summary_path = write_summary_csv(output_folder, file_stem, summary_rows)
         report_path = output_folder / f"{file_stem}_processing_report.txt"
@@ -353,12 +395,14 @@ def process_one_bdf(
             summary_csv_path=summary_path,
             active_event_codes=protocol.active_event_codes,
             baseline_event_code=protocol.baseline_event_code,
+            processing_method=processing_method,
+            ica_audit=ica_audit if protocol.ocular_ica else None,
         )
         if not any(row["status"] == "success" for row in summary_rows):
             raise RuntimeError("No usable active-condition epochs. See the event summary for counts.")
         return {
             "file_name": bdf_path.name, "status": "success",
-            "processing_method": PROCESSING_METHOD,
+            "processing_method": processing_method,
             "output_folder": str(output_folder), "summary_csv": str(summary_path),
             "original_sfreq_hz": original_sfreq,
             "final_sfreq_hz": float(raw.info["sfreq"]),
@@ -366,6 +410,8 @@ def process_one_bdf(
             "participant_plot_count": plotted,
             "participant_plot_failures": plot_failures,
             "_participant_spectra": tuple(participant_spectra),
+            "_attention_recording": attention_recording,
+            **ica_audit,
         }
     except Exception as exc:
         error_path = output_folder / "ERROR.txt"
@@ -375,5 +421,6 @@ def process_one_bdf(
         return {
             "file_name": bdf_path.name, "status": "failed", "failed_stage": stage,
             "output_folder": str(output_folder), "error": str(exc),
-            "error_file": str(error_path), "processing_method": PROCESSING_METHOD,
+            "error_file": str(error_path), "processing_method": processing_method,
+            **ica_audit,
         }

@@ -101,6 +101,8 @@ def write_processing_report(
     epoch_window_sec: float | None = None,
     fft_crop_start_sec: float = 0.0,
     fft_crop_end_sec: float = 0.0,
+    processing_method: str = PROCESSING_METHOD,
+    ica_audit: dict[str, str] | None = None,
 ) -> None:
     """Write a per-file text report with a beginner summary and technical log."""
     selected_active_codes = (
@@ -139,12 +141,16 @@ def write_processing_report(
         report_file.write(f"Successful trigger rows: {successful_rows}\n")
         report_file.write(f"Rows with no complete epochs: {no_epoch_rows}\n")
         report_file.write(f"Rows with a different epoch count than expected: {unexpected_epoch_rows}\n")
+        if ica_audit is not None:
+            report_file.write(f"Ocular ICA: {ica_audit['ica_status']}. {ica_audit['ica_reason']}\n")
+            if ica_audit["ica_components"]:
+                report_file.write(f"Removed ocular components: {ica_audit['ica_components']}\n")
         report_file.write(f"Warnings in processing log: {warning_count}\n\n")
         report_file.write("Detailed settings and processing log\n")
         report_file.write("-" * 36 + "\n")
         report_file.write(f"File: {bdf_path.name}\n")
         report_file.write(f"Full path: {bdf_path}\n")
-        report_file.write(f"Processing method: {PROCESSING_METHOD}\n")
+        report_file.write(f"Processing method: {processing_method}\n")
         report_file.write(f"FPVS reference commit: {FPVS_REFERENCE_COMMIT}\n")
         report_file.write("FFT: float64 trial mean, volts to uV, abs(FFT) / N * 2; no taper or detrending.\n")
         report_file.write(f"Electrode montage: {MONTAGE_NAME}\n")

@@ -1,19 +1,23 @@
 """One PySide6 launcher for participant tasks and recording analysis.
 
 Participant presentation runs on Qt's GUI thread. Recording processing,
-saved plot work, and demographics export stay off the GUI thread.
+figure generation, saved plot work, and demographics export stay off the GUI thread.
 """
 
 from __future__ import annotations
 
 import sys
 from dataclasses import replace
+from datetime import date
 from pathlib import Path
 
 import mne
 
 from sssep_batch.batch import BatchValidationError, run_batch
 from sssep_batch.config import (
+    ATTENTION_FOCUS_CHANNEL,
+    ATTENTION_PRIMARY_HZ,
+    ATTENTION_SECONDARY_HZ,
     EVENT_DURATION_SEC,
     EXPECTED_REPETITIONS_PER_TRIGGER,
     INPUT_FOLDER,
@@ -31,7 +35,7 @@ from sssep_batch.experiment.demographics import (
     DemographicsExportResult,
     export_demographics,
 )
-from sssep_batch.models import AnalysisProtocol
+from sssep_batch.models import AnalysisProtocol, AttentionOptions
 from sssep_batch.launcher_settings import (
     SETTINGS_PATH,
     LauncherSettings,
@@ -191,6 +195,24 @@ def launch_gui() -> int:
             except Exception as exc:
                 self.error = exc
 
+    class AttentionFiguresWorker(QThread):
+        """Generate the workbook's figure set off the UI thread."""
+
+        def __init__(self, workbook: Path, destination: Path, parent: QWidget) -> None:
+            super().__init__(parent)
+            self.workbook = workbook
+            self.destination = destination
+            self.result = None
+            self.error: Exception | None = None
+
+        def run(self) -> None:
+            try:
+                from sssep_batch.analysis.attention_figures import generate_attention_figures
+
+                self.result = generate_attention_figures(self.workbook, self.destination)
+            except Exception as exc:
+                self.error = exc
+
     class LauncherWindow(QWidget):
         """Single launcher for task presentation and BDF analysis."""
 
@@ -199,9 +221,11 @@ def launch_gui() -> int:
             super().__init__()
             self.worker: BatchWorker | None = None
             self.demographics_worker: DemographicsExportWorker | None = None
+            self.figure_worker: AttentionFiguresWorker | None = None
             self.task_runner: QtTaskRunner | None = None
             self.task_running = False
             self.output_folder = ""
+            self.workbook_path: Path | None = None
 
             self.setWindowTitle("NERD Lab SSSEP Task")
             self.pages = QStackedWidget()
@@ -232,11 +256,22 @@ def launch_gui() -> int:
             self.plot_channel = PLOT_CHANNEL
             self.plot_channel_combo = QComboBox()
             self.plot_channel_combo.addItems(BIOSEMI64_CHANNELS)
-            self.plot_channel_combo.setAccessibleName("Electrode for processing plots")
+            self.plot_channel_combo.setAccessibleName("Group FFT figure electrode")
+            self.primary_frequency_edit = QLineEdit(f"{ATTENTION_PRIMARY_HZ:g}")
+            self.secondary_frequency_edit = QLineEdit(
+                "" if ATTENTION_SECONDARY_HZ is None else f"{ATTENTION_SECONDARY_HZ:g}"
+            )
+            self.secondary_frequency_edit.setPlaceholderText("Optional")
+            self.cutoff_edit = QLineEdit()
+            self.cutoff_edit.setPlaceholderText("Optional, YYYY-MM-DD")
+            self.focus_channel_combo = QComboBox()
+            self.focus_channel_combo.addItems(BIOSEMI64_CHANNELS)
+            self.focus_channel_combo.setCurrentText(ATTENTION_FOCUS_CHANNEL)
             self.stimulation_hz = STIMULATION_FREQUENCY_HZ
             self.remember_folders = True
             self.analysis_settings_label = hint_label("")
             self.process_button = QPushButton("Process Data")
+            self.generate_figures_button = QPushButton("Generate Figures…")
             self.view_output_button = QPushButton("View Output")
             self.view_output_button.setEnabled(False)
             self.status_label = QLabel("Choose folders, then click Process Data.")
@@ -322,26 +357,29 @@ def launch_gui() -> int:
             files_form.addRow("Output folder", output_row)
             files_card.body.addLayout(files_form)
 
-            fft_card = SectionCard(
-                "FFT output", "Full electrode data are saved for later plotting."
-            )
-            fft_form = make_form()
-            fft_form.addRow("Electrode for processing plots", self.plot_channel_combo)
-            fft_card.body.addLayout(fft_form)
-            fft_card.body.addWidget(self.analysis_settings_label)
+            analysis_card = SectionCard("Attention analysis")
+            analysis_form = make_form()
+            analysis_form.addRow("Primary frequency (Hz)", self.primary_frequency_edit)
+            analysis_form.addRow("Secondary frequency (Hz)", self.secondary_frequency_edit)
+            analysis_form.addRow("Focus electrode", self.focus_channel_combo)
+            analysis_form.addRow("Recordings collected after", self.cutoff_edit)
+            analysis_form.addRow("Group FFT figure electrode", self.plot_channel_combo)
+            analysis_card.body.addLayout(analysis_form)
+            analysis_card.body.addWidget(self.analysis_settings_label)
 
             analysis_body, analysis_footer = build_page(self.analysis_page)
             analysis_body.addWidget(hint_label(
                 "Match the epoch duration and epochs per condition in File > "
-                "Settings to your recordings. Epochs for the same trigger code "
-                "are averaged before FFT."
+                "Settings to your recordings. Processing applies automatic ocular ICA "
+                "and saves one Excel workbook."
             ))
             analysis_body.addWidget(files_card)
-            analysis_body.addWidget(fft_card)
+            analysis_body.addWidget(analysis_card)
             self.status_label.setWordWrap(True)
             self.process_button.setProperty("uiRole", "primary")
             analysis_footer.addWidget(self.status_label, 1)
             analysis_footer.addWidget(self.view_output_button)
+            analysis_footer.addWidget(self.generate_figures_button)
             analysis_footer.addWidget(self.process_button)
 
             for page in (self.task_page, self.analysis_page, self.saved_plots_page):
@@ -397,6 +435,7 @@ def launch_gui() -> int:
             self.output_browse_button.clicked.connect(self._browse_output)
             self.plot_channel_combo.currentTextChanged.connect(self._change_plot_channel)
             self.process_button.clicked.connect(self._start_processing)
+            self.generate_figures_button.clicked.connect(self._start_attention_figures)
             self.view_output_button.clicked.connect(self._view_output)
             self.saved_plots_page.busy_changed.connect(
                 self._saved_plot_busy_changed
@@ -406,6 +445,7 @@ def launch_gui() -> int:
             return (
                 self.worker is not None or self.task_running
                 or self.saved_plots_page.is_busy() or self.demographics_worker is not None
+                or self.figure_worker is not None
             )
 
         def _export_demographics(self) -> None:
@@ -627,12 +667,77 @@ def launch_gui() -> int:
         def _analysis_protocol(self) -> AnalysisProtocol:
             """Use the accepted session settings for both recorded conditions."""
             self._require_reviewed_settings()
-            return analysis_protocol_for_task(
+            primary_text = self.primary_frequency_edit.text().strip()
+            secondary_text = self.secondary_frequency_edit.text().strip()
+            try:
+                primary_hz = float(primary_text)
+                secondary_hz = float(secondary_text) if secondary_text else None
+            except ValueError as exc:
+                raise ValueError("Enter analysis frequencies in Hz, such as 25.47.") from exc
+            cutoff_text = self.cutoff_edit.text().strip()
+            cutoff = None
+            if cutoff_text:
+                try:
+                    cutoff = date.fromisoformat(cutoff_text)
+                    if cutoff.isoformat() != cutoff_text:
+                        raise ValueError
+                except ValueError as exc:
+                    raise ValueError("Enter the recording cutoff as YYYY-MM-DD.") from exc
+            protocol = analysis_protocol_for_task(
                 epoch_duration_sec=self.session_settings.epoch_duration_sec,
                 epochs_per_condition=self.session_settings.epochs_per_condition,
                 trigger_codes=self.session_settings.trigger_codes,
                 target_hz=self.stimulation_hz,
             )
+            return replace(
+                protocol,
+                ocular_ica=True,
+                attention=AttentionOptions(
+                    primary_hz, secondary_hz, self.focus_channel_combo.currentText(), cutoff
+                ),
+            )
+
+        def _start_attention_figures(self) -> None:
+            if self._workflow_is_busy():
+                return
+            workbook = self.workbook_path
+            if workbook is None or not workbook.is_file():
+                source, _ = QFileDialog.getOpenFileName(
+                    self, "Choose an SSSEP results workbook",
+                    self.output_folder or self.output_edit.text().strip(), "Excel workbook (*.xlsx)",
+                )
+                if not source:
+                    return
+                workbook = Path(source)
+            destination = QFileDialog.getExistingDirectory(
+                self, "Choose a folder for the analysis figures", str(workbook.parent)
+            )
+            if not destination:
+                return
+            self.figure_worker = AttentionFiguresWorker(workbook, Path(destination), self)
+            self.figure_worker.finished.connect(self._attention_figures_finished)
+            self.figure_worker.finished.connect(self.figure_worker.deleteLater)
+            self._set_batch_running(True)
+            self.status_label.setText("Generating figures from the Excel workbook…")
+            self.figure_worker.start()
+
+        def _attention_figures_finished(self) -> None:
+            worker = self.figure_worker
+            if worker is None:
+                return
+            self.figure_worker = None
+            self._set_batch_running(False)
+            if worker.error is not None:
+                message = str(worker.error) or type(worker.error).__name__
+                self.status_label.setText("Figure export failed.")
+                QMessageBox.critical(self, "Figure Export Failed", message)
+                return
+            result = worker.result
+            self.status_label.setText(
+                f"Saved {len(result.paths)} figure(s) in {worker.destination}."
+            )
+            if result.warnings:
+                QMessageBox.warning(self, "Figure Export", "\n".join(result.warnings))
 
         def _require_reviewed_settings(self) -> None:
             if self._settings_need_review:
@@ -683,6 +788,10 @@ def launch_gui() -> int:
             if self.demographics_worker is not None:
                 event.ignore()
                 return
+            if self.figure_worker is not None:
+                event.ignore()
+                self.status_label.setText("Keep this window open until figure export finishes.")
+                return
             if self.worker is not None and self.worker.isRunning():
                 event.ignore()
                 self.status_label.setText(
@@ -712,6 +821,8 @@ def launch_gui() -> int:
                 self.worker.wait()
             if self.demographics_worker is not None and self.demographics_worker.isRunning():
                 self.demographics_worker.wait()
+            if self.figure_worker is not None and self.figure_worker.isRunning():
+                self.figure_worker.wait()
             self.saved_plots_page.wait_for_workers()
 
         def _worker_finished(self) -> None:
@@ -725,8 +836,13 @@ def launch_gui() -> int:
             self.output_edit.setEnabled(not running)
             self.input_browse_button.setEnabled(not running)
             self.output_browse_button.setEnabled(not running)
+            self.primary_frequency_edit.setEnabled(not running)
+            self.secondary_frequency_edit.setEnabled(not running)
+            self.focus_channel_combo.setEnabled(not running)
+            self.cutoff_edit.setEnabled(not running)
             self._set_navigation_busy(running)
             self.process_button.setEnabled(not running)
+            self.generate_figures_button.setEnabled(not running)
             self.view_output_button.setEnabled(False if running else bool(self.output_folder))
 
         def _set_task_running(self, running: bool) -> None:
@@ -736,7 +852,7 @@ def launch_gui() -> int:
 
         def _saved_plot_busy_changed(self, working: bool) -> None:
             """Keep other workflows idle during saved-result work."""
-            self._set_navigation_busy(working or self.demographics_worker is not None)
+            self._set_navigation_busy(working or self._workflow_is_busy())
 
         def _set_navigation_busy(self, working: bool) -> None:
             self.settings_action.setEnabled(not working)
@@ -801,6 +917,8 @@ def launch_gui() -> int:
         def _processing_finished(self, result: dict[str, object]) -> None:
             """Show batch results while retaining the thread until it finishes."""
             self.output_folder = str(result["output_folder"])
+            workbook_path = result.get("workbook")
+            self.workbook_path = Path(str(workbook_path)) if workbook_path else None
             self.saved_plots_page.set_results_folder(self.output_folder)
             failed = int(result.get("failed", 0) or 0)
             total = int(result.get("total_files", 0) or 0)
@@ -817,6 +935,8 @@ def launch_gui() -> int:
             )
             group_plot_warnings = list(result.get("group_plot_warnings", []) or [])
             issues: list[str] = []
+            if result.get("workbook_error"):
+                issues.append("the Excel workbook could not be written")
             if failed:
                 issues.append(
                     f"{failed} of {total} participant file(s) failed; check the "
@@ -857,6 +977,15 @@ def launch_gui() -> int:
                 self.status_label.setText(
                     "Processing finished with issues: " + "; ".join(issues) + ". "
                     "Click View Output for details."
+                )
+            elif self.workbook_path is not None:
+                excluded = int(result.get("excluded_by_date", 0) or 0)
+                selection = f" Date cutoff excluded {excluded}." if excluded else ""
+                unavailable = int(result.get("ica_unavailable", 0) or 0)
+                ica_note = f" See ICA Audit for {unavailable} unavailable ICA result(s)." if unavailable else ""
+                self.status_label.setText(
+                    f"Saved {self.workbook_path.name} for {total} participant file(s)."
+                    f"{selection}{ica_note} Click Generate Figures to save the figures."
                 )
             else:
                 self.status_label.setText(

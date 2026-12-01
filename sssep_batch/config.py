@@ -15,13 +15,15 @@ Do not run this settings file directly.
 # have been checked. Each worker holds a recording and intermediate results.
 BATCH_WORKERS = 3
 
-# True saves diagnostic amplitude PNG images; False skips those images.
+# True saves diagnostic amplitude PNGs for compatibility batches.
+# GUI attention runs export their figures separately.
 SAVE_PLOTS = True
 # Default electrode selected in File > Settings. Each run can choose
 # another electrode without editing this file.
 PLOT_CHANNEL = "Cz"
 
-# True saves consolidated participant and group per-electrode FFT tables.
+# True saves consolidated participant and group per-electrode FFT tables
+# for compatibility batches. GUI attention runs always save them.
 # Event summary CSVs are always written, even when this is False.
 SAVE_CSV_SUMMARIES = True
 
@@ -62,6 +64,11 @@ TRIGGER_LABELS = {
 # Default TENS stimulation frequency in hertz (Hz). TENS is controlled externally;
 # use File > Settings to match the unit, or leave blank if the frequency is unknown.
 STIMULATION_FREQUENCY_HZ = 26.0
+# Editable starting frequencies for the paired, single-trial attention analysis.
+# These are spectral measurement centers, separate from the TENS display marker.
+ATTENTION_PRIMARY_HZ = 25.47
+ATTENTION_SECONDARY_HZ = 26.36
+ATTENTION_FOCUS_CHANNEL = "C3"
 TRIGGER_HZ_MAP = {
     11: STIMULATION_FREQUENCY_HZ,
     12: STIMULATION_FREQUENCY_HZ,
@@ -148,3 +155,4 @@ EPS = 1e-20
 # Reference for the implemented preprocessing and per-electrode FFT formula.
 FPVS_REFERENCE_COMMIT = "185d803f0056daebee04e5f28cc6b554c47336ce"
 PROCESSING_METHOD = "fpvs_amplitude_epoch_crop_c4_interp_v3"
+OCULAR_ICA_PROCESSING_METHOD = "fpvs_amplitude_epoch_crop_c4_interp_ocular_ica_v4"

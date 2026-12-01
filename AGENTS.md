@@ -20,7 +20,8 @@ values, task-log fields, and filenames so existing results remain compatible.
 ## Product Scope
 
 Maintain one simple SSSEP/TENS application with a fullscreen cue/BioSemi trigger
-runner, offline BDF processing, and plotting from saved FFT results.
+runner, offline BDF processing, paired attention analysis, and plotting from
+saved results.
 
 - Condition 1: stimulate both hands; cue attention to the left or right hand;
   test stimulation-frequency amplitude over the contralateral hemisphere.
@@ -29,10 +30,10 @@ runner, offline BDF processing, and plotting from saved FFT results.
 
 TENS units are controlled externally. This package owns task presentation,
 cue-onset BioSemi triggers, BDF processing, consolidated participant/group
-per-electrode FFT CSVs, participant/group electrode or ROI plots, and raw FFT
-amplitude scalp maps. Hemisphere comparisons and statistical analysis stay
-outside this package; existing ROI mean compatibility fields remain in exported
-CSVs/summaries.
+per-electrode FFT CSVs, paired cue analysis, participant/group electrode or ROI
+plots, and raw FFT amplitude scalp maps. Process Data also writes the authorized
+regional, scalp, and focus-electrode comparisons to `SSSEP Results.xlsx`.
+Keep the existing ROI mean compatibility fields in exported CSVs and summaries.
 
 Every run completes both hands first, then right hand/right ankle. Freshly
 randomize balanced cues within each condition (default 60 epochs each, 30 per
@@ -103,9 +104,10 @@ future timing, code, frequency, or counterbalancing change in
 
 ## Known Pipeline Constraints
 
-The authorized `fpvs_amplitude_epoch_crop_c4_interp_v3` method replaces the former SSSEP
-power/Welch pipeline. Preserve this current design unless a further change is
-authorized:
+Direct callers use `fpvs_amplitude_epoch_crop_c4_interp_v3` by default. Normal
+Process Data runs use `fpvs_amplitude_epoch_crop_c4_interp_ocular_ica_v4` and the
+paired attention analysis. Both methods share the conventional amplitude FFT.
+Preserve these constraints unless a further change is authorized:
 
 - Use the reference-compatible loader and `biosemi64` montage before
   preprocessing, then EXG reference/drop and retention of 64 scalp channels
@@ -119,6 +121,13 @@ authorized:
   training, reconstruct C4 with the other bad channels before average reference,
   and record the policy/outcome. Forced C4 interpolation remains active when
   automatic kurtosis detection is disabled. Old v2 saved FFTs remain readable.
+- For v4, fit cue-blind ocular ICA on a 1 Hz high-passed training copy after
+  bad-channel handling. Exclude repaired and unresolved electrodes from the
+  fit. Remove only selected probable ocular components from the original
+  analysis-band data, reinterpolate repaired electrodes from cleaned donors,
+  and apply the final average reference. Keep the uncleaned result available
+  and report the outcome when ICA is blocked, rejected, or finds no component.
+  See [method details](docs/fpvs-parity.md#automatic-ocular-ica).
 - Detect `Status` events after preprocessing with the reference MNE options.
   Require complete SSSEP onset windows (6 seconds by default), with no extra
   FIR edge exclusion or EEG zero replacement.
@@ -149,6 +158,13 @@ authorized:
   in the root-run `participant_fft_amplitudes.csv` and
   `group_fft_amplitudes.csv`. These are consolidated CSVs, not Excel workbooks.
   The old power/Welch schema is intentionally retired.
+- Keep the paired attention endpoints and workbook separate from the
+  conventional FFT calculation. Compare cues within each condition, report
+  trial selection and participant counts, and use matched recordings and trial
+  samples for ICA sensitivity. Apply an optional collection-date filter to BDF
+  header acquisition dates. Include full group FFT spectra in the workbook and
+  keep full participant spectra in the companion CSV. Export workbook figures
+  separately on request.
 - Treat `participant_fft_amplitudes.csv` as the canonical saved plotting source.
   Later ROIs average electrodes within participant before equal-participant
   group averaging. Scalp maps use finite available electrodes at the nearest
@@ -161,7 +177,8 @@ authorized:
   inside a single file.
 - Keep native thread limits at `1` per worker to avoid oversubscription during
   parallel batch runs.
-- Create one participant and one group selected-electrode plot per usable cue.
+- Conventional batches can create one participant and one group selected-electrode
+  plot per usable cue. Paired attention batches defer plotting to figure export.
 - Name FFT PNGs `Condition_ROI_FFT_Amplitude.png` using the full trigger label
   and ROI/electrode name, with underscores for spaces. Reserve unique numbered
   paths; keep participant/group identity in titles and scalp-map names unchanged.
@@ -186,9 +203,9 @@ authorized:
 - Keep each batch in a newly created, unique run subfolder. Preserve previous
   runs and the GUI's parent-root saved setting.
 - Retain GUI workers until completion and block window close while a batch,
-  participant task, saved-data load, or saved plot is active. Keep BDF and
-  saved-plot work off the UI thread. Run the PySide6 participant presenter on
-  the Qt main thread.
+  participant task, saved-data load, saved plot, or figure export is active.
+  Keep BDF and plotting work off the UI thread. Run the PySide6 participant
+  presenter on the Qt main thread.
 
 ## Before Making Structural Changes
 

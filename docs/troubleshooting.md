@@ -4,20 +4,24 @@
 
 ## The program will not start
 
-Check the Python version in PyCharm's Terminal:
+Close PyCharm and double-click **Setup Windows.cmd** in the project folder to
+refresh installed requirements and the **SSSEP** run configuration. Open the
+same folder again and select **SSSEP** in the run list.
+
+If PyCharm cannot find the interpreter, select the existing
+`.venv\Scripts\python.exe` with **Settings > Python > Interpreter**. Check
+the environment version in PyCharm's Terminal:
 
 ```powershell
 .\.venv\Scripts\python.exe --version
 ```
 
-It must say `Python 3.13`. If it shows another version, rebuild the environment
-and install every required library with:
+It must say `Python 3.13`. If setup reports an incomplete or incompatible
+`.venv`, rebuild the project environment with:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Recreate
 ```
-
-If it already shows Python 3.13, run the same command without `-Recreate`.
 
 ## Participant task problems
 

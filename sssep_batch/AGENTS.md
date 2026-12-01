@@ -46,8 +46,8 @@ The package is organized around these boundaries:
 - `analysis/`
   Batch event protocol, per-electrode amplitude FFT, SSSEP amplitude summaries,
   consolidated participant/group tables, equal-participant group averaging,
-  saved-table reloading, later ROI aggregation, plot/source-data output, and
-  plotting helpers.
+  paired exact-frequency attention statistics and workbook export, saved-table
+  reloading, later ROI aggregation, and plotting helpers.
 - `experiment/`
   Participant-information collection, task models, balanced scheduling, PySide6
   presentation, BioSemi serial triggers, and task-event logs. It does not
@@ -55,7 +55,7 @@ The package is organized around these boundaries:
 - `events/`
   Status-channel event detection and epoch extraction.
 - `preprocess/`
-  Channel setup, downsampling, filtering, and bad-channel handling.
+  Channel setup, downsampling, filtering, bad-channel handling, and ocular ICA.
 - `outputs.py`
   Summary CSV and text report writing.
 
@@ -71,8 +71,10 @@ The package is organized around these boundaries:
 
 ## Pipeline Facts Future Agents Must Preserve
 
-- Current method: `fpvs_amplitude_epoch_crop_c4_interp_v3`, referenced to FPVS commit
-  `185d803f0056daebee04e5f28cc6b554c47336ce`. See
+- Direct calls default to `fpvs_amplitude_epoch_crop_c4_interp_v3`. Process Data
+  uses `fpvs_amplitude_epoch_crop_c4_interp_ocular_ica_v4`, which adds automatic
+  ocular ICA before the final reference. Both use the FPVS amplitude formula
+  from commit `185d803f0056daebee04e5f28cc6b554c47336ce`. See
   [FPVS method and parity checks](../docs/fpvs-parity.md).
 - Load the reference channel subset, assign `biosemi64` before
   preprocessing, then apply EXG reference/drop and keep scalp EEG plus Status.
@@ -83,6 +85,11 @@ The package is organized around these boundaries:
   Its samples must not train interpolation of any other bad channel. Reconstruct
   it before average reference and record the forced policy separately from
   automatic kurtosis flags. Keep old v2 FFT files readable without relabeling.
+- Ocular ICA scores a cue-blind 1 Hz training copy and applies exclusions to
+  the original analysis-band data before the final reference. Keep repaired and
+  unresolved channels out of the fit. On successful removal, reinterpolate
+  repaired electrodes using cleaned donors. Retain the original data if ICA
+  does not apply, and preserve the status and reason in the recording audit.
 - `find_status_events()` runs after preprocessing on the final sampling grid.
   Its MNE options match the reference; do not restore the old mask or
   event-before-downsample path.
@@ -113,6 +120,12 @@ The package is organized around these boundaries:
   for its variable following intervals.
 - Local SSSEP amplitude SNR and Gap/Break comparisons are downstream summaries,
   not a claim of parity with FPVS's neighboring-bin SNR method.
+- With `AnalysisProtocol.attention`, use a separate paired analysis and workbook.
+  Compare cues within their condition using matched trials and sensors for the
+  before/after ICA sensitivity. Keep trial selection and missing outcomes auditable
+  and preserve conventional FFT CSVs for saved plotting. The workbook includes
+  full group FFT spectra. The full participant spectra stay in the companion CSV.
+  Batch figure generation is a separate action in this mode.
 - `process_one_bdf()` writes durable per-file reports and should keep its final
   success lines in `report_lines` before the report is written.
 
@@ -120,7 +133,7 @@ The package is organized around these boundaries:
 
 - Worker parallelism is file-level and process-based.
 - The parent process owns the shared batch log, final batch summary, consolidated
-  participant/group CSVs, and equal-participant group plots.
+  participant/group CSVs, conventional group plots, and attention workbook.
 - Worker detail should stay in per-file reports and per-file outputs.
 - `BATCH_WORKERS = 3` is the recommended ceiling for typical 16 GB systems, but
   it remains configurable in `config.py`.
@@ -154,7 +167,8 @@ The package is organized around these boundaries:
   no CSV/Excel copies or per-plot folders. Reserve unique filenames with numbered
   suffixes and remove only the failed attempt's PNG. Preserve older outputs.
   Canonical CSVs keep all values, provenance, and participant counts.
-- Save one participant and one group selected-electrode PNG per usable cue.
+- For conventional plot-enabled batches, save one participant and one group
+  selected-electrode PNG per usable cue.
   FFT filenames use full condition label + ROI/electrode + `FFT_Amplitude`,
   with underscores for spaces. Shared plot helpers reserve numbered PNG paths;
   failed renders remove only their own reserved file. Scalp names stay unchanged.

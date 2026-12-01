@@ -11,7 +11,7 @@ import numpy as np
 import pandas as pd
 
 from sssep_batch.analysis.grouping import average_group_spectra
-from sssep_batch.config import PROCESSING_METHOD
+from sssep_batch.config import OCULAR_ICA_PROCESSING_METHOD, PROCESSING_METHOD
 from sssep_batch.models import (
     FFT_EXPORT_SCHEMA_VERSION,
     ParticipantSpectrum,
@@ -36,7 +36,7 @@ _CROP_PROVENANCE_COLUMNS = (
     "fft_crop_start_sec",
     "fft_crop_end_sec",
 )
-_CROP_METHODS = ("fpvs_amplitude_epoch_crop_v2", PROCESSING_METHOD)
+_CROP_METHODS = ("fpvs_amplitude_epoch_crop_v2", PROCESSING_METHOD, OCULAR_ICA_PROCESSING_METHOD)
 _TEXT_COLUMNS = (
     "participant_id",
     "file_name",
