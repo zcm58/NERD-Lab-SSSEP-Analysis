@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+from textwrap import fill
 
 import mne
 import numpy as np
@@ -106,10 +107,12 @@ def _focus_curves(figure, data: pd.DataFrame, targets: tuple[float, ...]) -> Non
                 row[0].plot(frequency, curve[column], linestyle, color=color, label=f"{cue} · {window}")
             row[1].plot(frequency, curve["difference_uv"], linestyle, color="#373943", label=window.capitalize())
             if window == "rectangular":
-                row[1].fill_between(
-                    frequency, curve["ci95_low_uv"], curve["ci95_high_uv"],
-                    color="#373943", alpha=.16, label="Pointwise 95% CI",
-                )
+                low, high = curve["ci95_low_uv"], curve["ci95_high_uv"]
+                if (low.notna() & high.notna()).any():
+                    row[1].fill_between(
+                        frequency, low.astype(float), high.astype(float),
+                        color="#373943", alpha=.16, label="Pointwise 95% CI",
+                    )
                 marked = curve["p_adjusted"].lt(.05)
                 if marked.any():
                     row[1].scatter(
@@ -142,7 +145,7 @@ def _effect_points(axis, data: pd.DataFrame, title: str, units: str, label) -> N
     for index, row in rows.iterrows():
         color = "#126d96" if row.branch == "matched_after_ica" else "#5c5450"
         axis.plot(row.effect, index, "o", color=color, markersize=5)
-        if np.isfinite(row.ci95_low) and np.isfinite(row.ci95_high):
+        if pd.notna(row.ci95_low) and pd.notna(row.ci95_high):
             axis.hlines(index, row.ci95_low, row.ci95_high, color=color)
     axis.axvline(0, color="#777c85", linewidth=.8, linestyle=":")
     axis.set_yticks(np.arange(len(rows)), [label(row) for row in rows.itertuples()])
@@ -218,18 +221,84 @@ def _group_fft(figure, data: pd.DataFrame, channel: str) -> None:
     axes[-1].set_xlabel("Frequency (Hz)")
 
 
+def _roi_pair_figure(figure, data: pd.DataFrame) -> None:
+    first = data.iloc[0]
+    panels = []
+    for frequency, rows in data.groupby("frequency_hz", sort=True):
+        after = rows[rows["branch"].eq("matched_after_ica")]
+        chosen = after if not after.empty else rows[rows["branch"].eq("before_ica")]
+        if not chosen.empty:
+            panels.append((frequency, chosen))
+    figure.suptitle(
+        f"{first.roi_pair}\n{first.cue_a} vs {first.cue_b} · {SELECTION_LABELS[first.trial_selection]}",
+        fontweight="bold",
+    )
+    axes = figure.subplots(len(panels), 2, squeeze=False, gridspec_kw={"width_ratios": [1, 1.3]})
+    for (frequency, chosen), (means, effects) in zip(panels, axes, strict=True):
+        corrected = chosen[chosen["amplitude"].eq("corrected")]
+        interaction = corrected[corrected["contrast"].eq("cue_by_roi")].iloc[0]
+        means.plot(
+            (0, 1), (interaction.cue_a_left_mean_uv, interaction.cue_a_right_mean_uv),
+            "o-", color=CUE_COLORS[0], label=interaction.cue_a,
+        )
+        means.plot(
+            (0, 1), (interaction.cue_b_left_mean_uv, interaction.cue_b_right_mean_uv),
+            "s--", color=CUE_COLORS[1], label=interaction.cue_b,
+        )
+        means.set_title(f"{frequency:g} Hz · {BRANCH_LABELS[interaction.branch]} · n={interaction.n}")
+        means.set_xticks((0, 1), (fill(first.left_label, 22), fill(first.right_label, 22)))
+        means.set_xlim(-.28, 1.28)
+        means.set_ylabel("Background-corrected amplitude (µV)")
+        means.axhline(0, color="#777c85", linewidth=.7, linestyle=":")
+        means.grid(axis="y", alpha=.2)
+        means.legend(frameon=False, fontsize=8)
+        raw_interaction = chosen[chosen["amplitude"].eq("raw") & chosen["contrast"].eq("cue_by_roi")]
+        contrast_labels = {
+            "cue_by_roi": "Cue × ROI",
+            "left_roi_cue_difference": "Left ROI · cue difference",
+            "right_roi_cue_difference": "Right ROI · cue difference",
+            "cue_a_left_minus_right": f"{first.cue_a} · left minus right",
+            "cue_b_left_minus_right": f"{first.cue_b} · left minus right",
+        }
+
+        def describe(row):
+            label = contrast_labels[row.contrast]
+            if row.amplitude == "raw":
+                label += " (raw)"
+            if pd.notna(row.p_adjusted):
+                label += f" · p={row.p_adjusted:.3g}"
+            return label
+
+        _effect_points(
+            effects, pd.concat((corrected, raw_interaction)).rename(columns={
+                "effect_uv": "effect", "ci95_low_uv": "ci95_low", "ci95_high_uv": "ci95_high",
+            }),
+            "Paired contrasts", "Difference (µV)", describe,
+        )
+    figure.supxlabel(
+        "Intervals show paired 95% confidence intervals. Displayed p values are Holm-adjusted within each amplitude definition.",
+        fontsize=8,
+    )
+
+
 def generate_attention_figures(workbook: Path, destination: Path) -> AttentionFiguresResult:
     """Write the cohort, frequency, scalp, and matched ICA figures without recalculation."""
     tables = read_attention_tables(
         workbook, names=(
             "Read Me", "Tests", "Electrodes", "Regions", "Map Shape",
-            "Focus Spectrum", "Focus Contrasts", "Group FFT",
+            "Focus Spectrum", "Focus Contrasts", "Group FFT", "ROI Comparisons",
         )
     )
     tests = tables.get("Tests")
     group_fft = tables.get("Group FFT")
+    roi_comparisons = tables.get("ROI Comparisons")
     has_pairs = tests is not None and not tests.empty
-    if not has_pairs and (group_fft is None or group_fft.empty):
+    if roi_comparisons is not None and not roi_comparisons.empty:
+        roi_comparisons = roi_comparisons.query(
+            "method == 'single_trial' and n > 0 and branch in ['matched_after_ica', 'before_ica']"
+        )
+    has_roi = roi_comparisons is not None and not roi_comparisons.empty
+    if not has_pairs and not has_roi and (group_fft is None or group_fft.empty):
         raise ValueError("This workbook contains no group FFT or paired attention results to plot.")
     electrodes = tables.get("Electrodes", pd.DataFrame())
     regions = tables.get("Regions", pd.DataFrame())
@@ -262,6 +331,14 @@ def generate_attention_figures(workbook: Path, destination: Path) -> AttentionFi
         overview = tables["Read Me"].set_index("Topic")["Details"]
         electrode = overview.get(GROUP_FFT_ELECTRODE, "Cz")
         save(f"All-trial group FFT - {electrode}", (10, 6.4), _group_fft, group_fft, electrode)
+
+    if has_roi:
+        for (pair, family, selection), subset in roi_comparisons.groupby(
+            ["roi_pair", "family", "trial_selection"], sort=False,
+        ):
+            rows = subset["frequency_hz"].nunique()
+            name = f"ROI - {pair} - Family {family} - {SELECTION_LABELS[selection]}"
+            save(name, (12, 1.2 + 3.2 * rows), _roi_pair_figure, subset)
 
     cohorts = tests.groupby(["family", "trial_selection"], sort=False) if has_pairs else ()
     for (family, selection), cohort in cohorts:
@@ -324,6 +401,6 @@ def generate_attention_figures(workbook: Path, destination: Path) -> AttentionFi
 
     if not paths:
         raise ValueError("No figures could be written.\n" + "\n".join(warnings))
-    if not has_pairs:
+    if not has_pairs and not has_roi:
         warnings.append("The workbook contains no paired attention results.")
     return AttentionFiguresResult(tuple(paths), tuple(warnings))

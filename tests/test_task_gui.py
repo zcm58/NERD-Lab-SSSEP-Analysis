@@ -287,6 +287,8 @@ def test_task_view_settings_persist_and_tasks_run_on_qt_main_thread(tmp_path):
                 assert window.plot_rois["Left electrode"] == ("C3",)
                 assert window.saved_plots_page.plot_rois == window.plot_rois
                 assert window.saved_plots_page.plot_rois is not window.plot_rois
+                assert window.left_roi_combo.findText("Left electrode") >= 0
+                assert window.right_roi_combo.findText("Central hands") >= 0
                 assert window.saved_plots_page.stimulation_hz == 12.5
                 assert gui.SETTINGS_PATH.exists()
                 assert window.session_settings.total_epochs == 8

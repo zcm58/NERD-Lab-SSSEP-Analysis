@@ -20,6 +20,16 @@ TABLE_NAMES = (
     "Tests", "Electrodes", "Regions", "Map Shape", "Focus Spectrum", "Focus Contrasts",
     "Participant Endpoints", "Cue Values", "Trial Selection", "ICA Audit",
 )
+ROI_CONTRASTS = (
+    "cue_by_roi", "left_roi_cue_difference", "right_roi_cue_difference",
+    "cue_a_left_minus_right", "cue_b_left_minus_right",
+)
+ROI_VALUES = ("cue_a_left", "cue_a_right", "cue_b_left", "cue_b_right")
+ROI_COVERAGE_COLUMNS = (
+    "participant_id", "roi_pair", "left_label", "right_label", "left_channels", "right_channels",
+    "family", "trial_selection", "complete_rois", "missing_left_channels",
+    "missing_right_channels", "before_ica_available", "matched_ica_available",
+)
 N_RANDOM = 199_999
 SEED = 16122026
 
@@ -288,8 +298,107 @@ def _focus_tables(groups, chunks, family, selection, bands):
                 ))
 
 
+def _roi_metadata(roi):
+    return dict(
+        roi_pair=roi.name, left_label=roi.left_label, right_label=roi.right_label,
+        left_channels=";".join(roi.left_channels), right_channels=";".join(roi.right_channels),
+    )
+
+
+def _roi_coverage(records, roi_pairs):
+    rows = []
+    for record in records:
+        channels = set(record.channel_names)
+        for roi in roi_pairs:
+            missing_left = [channel for channel in roi.left_channels if channel not in channels]
+            missing_right = [channel for channel in roi.right_channels if channel not in channels]
+            for pair in record.pairs:
+                rows.append(dict(
+                    participant_id=record.participant_id, family=pair.family,
+                    trial_selection=pair.trial_selection, complete_rois=not (missing_left or missing_right),
+                    missing_left_channels=";".join(missing_left), missing_right_channels=";".join(missing_right),
+                    before_ica_available=pair.before_ica is not None, matched_ica_available=pair.after_ica is not None,
+                    **_roi_metadata(roi),
+                ))
+    return pd.DataFrame(rows, columns=ROI_COVERAGE_COLUMNS)
+
+
+def _roi_group_spectra(group, roi, method, n_frequencies):
+    """Select a custom pair without requiring unrelated sensors across the group."""
+    requested = (roi.left_channels, roi.right_channels)
+    required = set(roi.left_channels) | set(roi.right_channels)
+    participant_ids = []
+    spectra = []
+    for index, (record, _) in enumerate(group.records):
+        if not required.issubset(record.channel_names):
+            continue
+        participant_ids.append(record.participant_id)
+        indices = [[record.channel_names.index(channel) for channel in labels] for labels in requested]
+        data = group.prior[index].exact[method]
+        if group.after is not None:
+            data = group.after[index].exact[method] - data
+        spectra.append(np.stack([data[:, positions].mean(axis=1) for positions in indices], axis=1))
+    if not spectra:
+        return participant_ids, np.empty((0, 2, 2, n_frequencies))
+    return participant_ids, np.stack(spectra)
+
+
+def _roi_contrasts(values):
+    """Compute paired effects from a participant × cue × hemisphere array."""
+    if not len(values):
+        return pd.DataFrame({
+            "contrast": ROI_CONTRASTS, "effect_uv": np.nan, "ci95_low_uv": np.nan,
+            "ci95_high_uv": np.nan, "p_value": np.nan, "p_adjusted": np.nan, "n_positive": np.nan,
+            **{f"{name}_mean_uv": np.nan for name in ROI_VALUES},
+        })
+    a_left, a_right, b_left, b_right = values.reshape(-1, 4).T
+    positive = np.column_stack((a_left - a_right, a_left, a_right, a_left, b_left))
+    negative = np.column_stack((b_left - b_right, b_left, b_right, a_right, b_right))
+    frame = _scalar_stats(np.stack((positive, negative), axis=1))
+    return frame.drop(columns=["cue_a_mean", "cue_b_mean"]).rename(columns={
+        "effect": "effect_uv", "ci95_low": "ci95_low_uv", "ci95_high": "ci95_high_uv",
+    }).assign(contrast=ROI_CONTRASTS, **{
+        f"{name}_mean_uv": mean for name, mean in zip(ROI_VALUES, values.mean(axis=0).ravel(), strict=True)
+    })
+
+
+def _roi_tables(groups, chunks, family, selection, bands, roi_pairs):
+    _, cue_names, _, _ = FAMILIES[family]
+    n_frequencies = len(bands.exact_hz)
+    for group in groups:
+        for method in METHODS:
+            spectra = [_roi_group_spectra(group, roi, method, n_frequencies) for roi in roi_pairs]
+            for center in bands.targets:
+                target = bands.exact_hz.index(center)
+                panels = {"corrected": [], "raw": []}
+                for roi, (participant_ids, roi_spectra) in zip(roi_pairs, spectra, strict=True):
+                    raw = roi_spectra[..., target]
+                    corrected = raw - _wide_mean(roi_spectra, bands.exact_hz, center)
+                    meta = dict(
+                        family=family, method=method, branch=group.branch, trial_selection=selection,
+                        frequency_hz=center, cue_a=cue_names[0], cue_b=cue_names[1], **_roi_metadata(roi),
+                    )
+                    for amplitude, values in (("corrected", corrected), ("raw", raw)):
+                        panel = dict(amplitude=amplitude, **meta)
+                        n = len(participant_ids)
+                        panels[amplitude].append(_roi_contrasts(values).assign(
+                            n=n, n_missing_channels=len(group.records) - n, **panel,
+                        ))
+                        if n:
+                            chunks["ROI Participant Values"].append(pd.DataFrame({
+                                "participant_id": participant_ids, **panel,
+                                **{f"{name}_uv": values.reshape(-1, 4)[:, v] for v, name in enumerate(ROI_VALUES)},
+                            }))
+                for frames in panels.values():
+                    comparisons = pd.concat(frames, ignore_index=True)
+                    comparisons["p_adjusted"] = _holm(comparisons["p_value"])
+                    chunks["ROI Comparisons"].append(comparisons)
+
+
 def build_tables(participants: list[AttentionParticipant], options: AttentionOptions) -> dict[str, pd.DataFrame]:
     chunks = {name: [] for name in TABLE_NAMES}
+    if options.roi_pairs:
+        chunks.update({"ROI Comparisons": [], "ROI Participant Values": []})
     bands = attention_bands(options)
     records = sorted(participants, key=lambda x: x.participant_id)
     if len({record.participant_id for record in records}) != len(records):
@@ -318,10 +427,14 @@ def build_tables(participants: list[AttentionParticipant], options: AttentionOpt
         cases = list(_group_cases(paired))
         _exact_tables(cases, chunks, family, selection, bands)
         _focus_tables(cases, chunks, family, selection, bands)
+        if options.roi_pairs:
+            _roi_tables(cases, chunks, family, selection, bands, options.roi_pairs)
     tables = {name: pd.concat(tables, ignore_index=True) for name, tables in chunks.items() if tables}
     tables["Trial Selection"] = pd.DataFrame(reviews, columns=(
         "participant_id", "family", "trial_selection", "cue_a_complete_trials", "cue_b_complete_trials",
         "cue_a_selected_trials", "cue_b_selected_trials", "reserved_onset_samples", "sampling_rate_hz", "explanation",
     ))
     tables["ICA Audit"] = pd.DataFrame(audit, columns=("participant_id", "ica_status", "paired_ica_available", "analysis_window_sec"))
+    if options.roi_pairs:
+        tables["ROI Coverage"] = _roi_coverage(records, options.roi_pairs)
     return tables

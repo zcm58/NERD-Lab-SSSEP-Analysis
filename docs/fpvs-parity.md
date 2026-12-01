@@ -193,6 +193,17 @@ Other trial layouts use documented, equal cue counts. The ICA sensitivity uses
 the same cue samples and electrodes for eligible before/after comparisons.
 Unavailable ICA measurements remain identifiable in the workbook.
 
+With the optional hemisphere comparison, each participant must have all
+requested electrodes in both ROIs. Average the electrode amplitudes within
+each ROI and weight participants equally. The primary ROI analysis subtracts
+the mean of the same 12 wide spectral flanks. Raw target amplitude is a
+sensitivity analysis. The five paired contrasts are the cue effect within
+each ROI, the left-minus-right effect within each cue, and the change in that
+left-minus-right effect between cues. Apply Holm correction across contrasts
+and selected pairs separately by cue family, frequency, estimate, ICA branch,
+trial-selection cohort, and amplitude definition. The central presets contain
+C1/C3/C5/CP1/CP3/CP5 on the left and C2/C4/C6/CP2/CP4/CP6 on the right.
+
 The separate attention calculation compares mean trial magnitudes and cue-locked
 amplitudes. It includes rectangular and Hann focus spectra and the voltage-domain
 local C3 comparison when applicable. These estimates and figures do not replace

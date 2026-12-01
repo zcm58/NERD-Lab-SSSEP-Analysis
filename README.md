@@ -25,6 +25,8 @@ launcher opens the task home. Use **View** to switch workflows:
   mode skips both participant information and markers.
 - **Process Data** processes saved `.bdf` files and writes one **SSSEP Results.xlsx**
   workbook. It defaults to 25.47 and 26.36 Hz with C3 as the focus electrode.
+  Compare the default left and right central regions or choose custom
+  electrodes through **File > Settings > Regions of Interest**.
   Use **Generate Figures** on the same page to export the standard figures
   from the workbook to a folder you choose.
 - **Generate FFT Plots** reopens an earlier FFT CSV to make participant/group

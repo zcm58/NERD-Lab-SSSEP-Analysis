@@ -20,8 +20,9 @@ _TASK_FIELDS = (
 )
 _LAUNCHER_FIELDS = (
     "plot_channel", "stimulation_hz", "remember_folders", "input_folder", "output_root",
-    "plot_rois",
+    "plot_rois", "attention_roi_enabled", "attention_roi_selection",
 )
+DEFAULT_ATTENTION_ROI_SELECTION = ("preset:left", "preset:right")
 
 
 def validate_plot_rois(rois: dict[str, tuple[str, ...]]) -> dict[str, tuple[str, ...]]:
@@ -54,6 +55,8 @@ class LauncherSettings:
     input_folder: str = ""
     output_root: str = ""
     plot_rois: dict[str, tuple[str, ...]] | None = None
+    attention_roi_enabled: bool = True
+    attention_roi_selection: tuple[str, str] = DEFAULT_ATTENTION_ROI_SELECTION
 
     def __post_init__(self) -> None:
         if not isinstance(self.task, TaskSettings):
@@ -64,6 +67,20 @@ class LauncherSettings:
             self.plot_channel: (self.plot_channel,)
         }
         object.__setattr__(self, "plot_rois", validate_plot_rois(rois))
+        if not isinstance(self.attention_roi_enabled, bool):
+            raise ValueError("attention_roi_enabled must be True or False.")
+        selection = self.attention_roi_selection
+        if (
+            not isinstance(selection, tuple) or len(selection) != 2
+            or not all(
+                isinstance(entry, str) and (
+                    entry in DEFAULT_ATTENTION_ROI_SELECTION
+                    or (entry.startswith("custom:") and bool(entry.removeprefix("custom:").strip()))
+                )
+                for entry in selection
+            )
+        ):
+            raise ValueError("Saved attention ROI settings need a left and right selection.")
         if not isinstance(self.remember_folders, bool):
             raise ValueError("remember_folders must be True or False.")
         for name in ("input_folder", "output_root"):
@@ -127,6 +144,11 @@ def load_launcher_settings(
             raise ValueError("Saved task setting 'output_folder' must be a string or None.")
         task_values["output_folder"] = Path(folder) if folder else None
     launcher_values = {name: payload[name] for name in _LAUNCHER_FIELDS if name in payload}
+    if "attention_roi_selection" in payload:
+        selection = payload["attention_roi_selection"]
+        if not isinstance(selection, list):
+            raise ValueError("Saved attention ROI settings need a left and right selection.")
+        launcher_values["attention_roi_selection"] = tuple(selection)
     if "plot_rois" in payload:
         if {"roi_name", "roi_channels"} & payload.keys():
             raise ValueError("Saved ROI settings cannot mix collection and legacy selections.")

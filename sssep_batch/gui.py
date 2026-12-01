@@ -13,6 +13,7 @@ from pathlib import Path
 
 import mne
 
+from sssep_batch.analysis.attention import LEFT_CENTRAL, RIGHT_CENTRAL
 from sssep_batch.batch import BatchValidationError, run_batch
 from sssep_batch.config import (
     ATTENTION_FOCUS_CHANNEL,
@@ -35,8 +36,9 @@ from sssep_batch.experiment.demographics import (
     DemographicsExportResult,
     export_demographics,
 )
-from sssep_batch.models import AnalysisProtocol, AttentionOptions
+from sssep_batch.models import AnalysisProtocol, AttentionOptions, AttentionRoiPair
 from sssep_batch.launcher_settings import (
+    DEFAULT_ATTENTION_ROI_SELECTION,
     SETTINGS_PATH,
     LauncherSettings,
     load_launcher_settings,
@@ -47,6 +49,11 @@ from sssep_batch.launcher_settings import (
 
 
 BIOSEMI64_CHANNELS = tuple(mne.channels.make_standard_montage("biosemi64").ch_names)
+_ATTENTION_ROI_PRESETS = dict(zip(
+    DEFAULT_ATTENTION_ROI_SELECTION,
+    (("Left central", LEFT_CENTRAL), ("Right central", RIGHT_CENTRAL)),
+    strict=True,
+))
 
 
 def _require_pyside6():
@@ -56,6 +63,7 @@ def _require_pyside6():
         from PySide6.QtGui import QAction, QActionGroup, QDesktopServices
         from PySide6.QtWidgets import (
             QApplication,
+            QCheckBox,
             QComboBox,
             QDialog,
             QFileDialog,
@@ -80,6 +88,7 @@ def _require_pyside6():
         "QAction": QAction,
         "QActionGroup": QActionGroup,
         "QDesktopServices": QDesktopServices,
+        "QCheckBox": QCheckBox,
         "QComboBox": QComboBox,
         "QDialog": QDialog,
         "QFileDialog": QFileDialog,
@@ -117,6 +126,7 @@ def launch_gui() -> int:
     QAction = qt["QAction"]
     QActionGroup = qt["QActionGroup"]
     QDesktopServices = qt["QDesktopServices"]
+    QCheckBox = qt["QCheckBox"]
     QComboBox = qt["QComboBox"]
     QDialog = qt["QDialog"]
     QFileDialog = qt["QFileDialog"]
@@ -267,6 +277,11 @@ def launch_gui() -> int:
             self.focus_channel_combo = QComboBox()
             self.focus_channel_combo.addItems(BIOSEMI64_CHANNELS)
             self.focus_channel_combo.setCurrentText(ATTENTION_FOCUS_CHANNEL)
+            self.attention_roi_checkbox = QCheckBox("Compare left and right ROIs")
+            self.left_roi_combo = QComboBox()
+            self.right_roi_combo = QComboBox()
+            self.left_roi_combo.setAccessibleName("Left-hemisphere ROI")
+            self.right_roi_combo.setAccessibleName("Right-hemisphere ROI")
             self.stimulation_hz = STIMULATION_FREQUENCY_HZ
             self.remember_folders = True
             self.analysis_settings_label = hint_label("")
@@ -315,6 +330,8 @@ def launch_gui() -> int:
             self.plot_channel = saved.plot_channel
             self.stimulation_hz = saved.stimulation_hz
             self.plot_rois = dict(saved.plot_rois)
+            self.attention_roi_enabled = saved.attention_roi_enabled
+            self.attention_roi_selection = saved.attention_roi_selection
             self.remember_folders = saved.remember_folders
             self.input_edit.setText(saved.input_folder if saved.remember_folders else INPUT_FOLDER)
             self.output_edit.setText(saved.output_root if saved.remember_folders else OUTPUT_ROOT)
@@ -367,6 +384,14 @@ def launch_gui() -> int:
             analysis_card.body.addLayout(analysis_form)
             analysis_card.body.addWidget(self.analysis_settings_label)
 
+            roi_card = SectionCard("Hemisphere comparison")
+            roi_form = make_form()
+            roi_form.addRow("Left-hemisphere ROI", self.left_roi_combo)
+            roi_form.addRow("Right-hemisphere ROI", self.right_roi_combo)
+            roi_card.body.addWidget(self.attention_roi_checkbox)
+            roi_card.body.addLayout(roi_form)
+            roi_card.body.addWidget(hint_label("Create custom electrode groups in File > Settings > Regions of Interest."))
+
             analysis_body, analysis_footer = build_page(self.analysis_page)
             analysis_body.addWidget(hint_label(
                 "Match the epoch duration and epochs per condition in File > "
@@ -375,6 +400,7 @@ def launch_gui() -> int:
             ))
             analysis_body.addWidget(files_card)
             analysis_body.addWidget(analysis_card)
+            analysis_body.addWidget(roi_card)
             self.status_label.setWordWrap(True)
             self.process_button.setProperty("uiRole", "primary")
             analysis_footer.addWidget(self.status_label, 1)
@@ -412,6 +438,7 @@ def launch_gui() -> int:
             layout.addWidget(self.pages)
             self.setLayout(layout)
             self._refresh_settings_summary()
+            self._refresh_attention_roi_controls()
             self._show_view(0)
 
         def _show_view(self, index: int) -> None:
@@ -434,6 +461,9 @@ def launch_gui() -> int:
             self.input_browse_button.clicked.connect(self._browse_input)
             self.output_browse_button.clicked.connect(self._browse_output)
             self.plot_channel_combo.currentTextChanged.connect(self._change_plot_channel)
+            self.attention_roi_checkbox.toggled.connect(self._change_attention_roi_selection)
+            self.left_roi_combo.currentIndexChanged.connect(self._change_attention_roi_selection)
+            self.right_roi_combo.currentIndexChanged.connect(self._change_attention_roi_selection)
             self.process_button.clicked.connect(self._start_processing)
             self.generate_figures_button.clicked.connect(self._start_attention_figures)
             self.view_output_button.clicked.connect(self._view_output)
@@ -543,10 +573,12 @@ def launch_gui() -> int:
                     stimulation_hz=self.stimulation_hz,
                 )
                 self._refresh_settings_summary()
+                self._refresh_attention_roi_controls()
             dialog.deleteLater()
 
         def _save_settings_draft(
             self, task, plot_channel, stimulation_hz, remember_folders, plot_rois,
+            *, attention_roi_enabled=None, attention_roi_selection=None,
         ) -> None:
             """Persist the validated draft before the Settings dialog accepts it."""
             save_launcher_settings(
@@ -554,6 +586,12 @@ def launch_gui() -> int:
                     task=task, plot_channel=plot_channel, stimulation_hz=stimulation_hz,
                     remember_folders=remember_folders,
                     plot_rois=plot_rois,
+                    attention_roi_enabled=(
+                        self.attention_roi_enabled if attention_roi_enabled is None else attention_roi_enabled
+                    ),
+                    attention_roi_selection=(
+                        self.attention_roi_selection if attention_roi_selection is None else attention_roi_selection
+                    ),
                     input_folder=self.input_edit.text().strip() if remember_folders else "",
                     output_root=self.output_edit.text().strip() if remember_folders else "",
                 ),
@@ -601,6 +639,91 @@ def launch_gui() -> int:
                 return
             self.plot_channel = plot_channel
             self._refresh_settings_summary()
+
+        def _attention_roi_choices(self) -> dict[str, tuple[str, tuple[str, ...]]]:
+            """Offer only electrode groups compatible with the BDF analysis montage."""
+            channel_labels = {name.casefold(): name for name in BIOSEMI64_CHANNELS}
+            choices = dict(_ATTENTION_ROI_PRESETS)
+            for name, channels in self.plot_rois.items():
+                if all(channel.casefold() in channel_labels for channel in channels):
+                    choices[f"custom:{name.casefold()}"] = (
+                        name, tuple(channel_labels[channel.casefold()] for channel in channels),
+                    )
+            return choices
+
+        def _refresh_attention_roi_controls(self) -> None:
+            choices = self._attention_roi_choices()
+            for combo, selected in zip(
+                (self.left_roi_combo, self.right_roi_combo), self.attention_roi_selection, strict=True
+            ):
+                blocked = combo.blockSignals(True)
+                combo.clear()
+                for key, (label, electrodes) in choices.items():
+                    text = f"{label} (preset)" if key in _ATTENTION_ROI_PRESETS else label
+                    combo.addItem(text, key)
+                    combo.setItemData(combo.count() - 1, ", ".join(electrodes), Qt.ItemDataRole.ToolTipRole)
+                if selected not in choices:
+                    combo.addItem(f"Unavailable ROI: {selected.removeprefix('custom:')}", selected)
+                combo.blockSignals(blocked)
+            self._restore_attention_roi_selection()
+
+        def _restore_attention_roi_selection(self) -> None:
+            blocked = self.attention_roi_checkbox.blockSignals(True)
+            self.attention_roi_checkbox.setChecked(self.attention_roi_enabled)
+            self.attention_roi_checkbox.blockSignals(blocked)
+            for combo, selected in zip(
+                (self.left_roi_combo, self.right_roi_combo), self.attention_roi_selection, strict=True
+            ):
+                blocked = combo.blockSignals(True)
+                combo.setCurrentIndex(combo.findData(selected))
+                combo.blockSignals(blocked)
+            self._set_attention_roi_controls_enabled(self._workflow_is_busy())
+
+        def _set_attention_roi_controls_enabled(self, working: bool) -> None:
+            available = not (working or self._settings_need_review)
+            self.attention_roi_checkbox.setEnabled(available)
+            for combo in (self.left_roi_combo, self.right_roi_combo):
+                combo.setEnabled(available and self.attention_roi_enabled)
+
+        def _change_attention_roi_selection(self) -> None:
+            if self._settings_need_review or self._workflow_is_busy():
+                self._restore_attention_roi_selection()
+                return
+            selection = (self.left_roi_combo.currentData(), self.right_roi_combo.currentData())
+            enabled = self.attention_roi_checkbox.isChecked()
+            if selection == self.attention_roi_selection and enabled == self.attention_roi_enabled:
+                return
+            try:
+                self._save_settings_draft(
+                    self.session_settings, self.plot_channel, self.stimulation_hz,
+                    self.remember_folders, self.plot_rois,
+                    attention_roi_enabled=enabled, attention_roi_selection=selection,
+                )
+            except (OSError, TypeError, ValueError) as exc:
+                self._restore_attention_roi_selection()
+                QMessageBox.warning(self, "Could Not Save ROI Selection", str(exc))
+                return
+            self.attention_roi_enabled = enabled
+            self.attention_roi_selection = selection
+            self._set_attention_roi_controls_enabled(False)
+
+        def _attention_roi_pairs(self) -> tuple[AttentionRoiPair, ...]:
+            if not self.attention_roi_enabled:
+                return ()
+            choices = self._attention_roi_choices()
+            left, right = self.attention_roi_selection
+            if left not in choices or right not in choices:
+                raise ValueError(
+                    "Choose two available hemisphere ROIs. Attention analysis requires "
+                    "BioSemi64 electrodes."
+                )
+            left_label, left_channels = choices[left]
+            right_label, right_channels = choices[right]
+            name = (
+                "Sensorimotor hemispheres" if self.attention_roi_selection == DEFAULT_ATTENTION_ROI_SELECTION
+                else f"{left_label} vs {right_label}"
+            )
+            return (AttentionRoiPair(name, left_channels, right_channels, left_label, right_label),)
 
         def _browse_input(self) -> None:
             """Open a folder picker for the input `.bdf` folder."""
@@ -693,7 +816,8 @@ def launch_gui() -> int:
                 protocol,
                 ocular_ica=True,
                 attention=AttentionOptions(
-                    primary_hz, secondary_hz, self.focus_channel_combo.currentText(), cutoff
+                    primary_hz, secondary_hz, self.focus_channel_combo.currentText(), cutoff,
+                    roi_pairs=self._attention_roi_pairs(),
                 ),
             )
 
@@ -858,6 +982,7 @@ def launch_gui() -> int:
             self.settings_action.setEnabled(not working)
             self.demographics_action.setEnabled(not working)
             self.plot_channel_combo.setEnabled(not (working or self._settings_need_review))
+            self._set_attention_roi_controls_enabled(working)
             for action in self.view_actions:
                 action.setEnabled(not working)
 

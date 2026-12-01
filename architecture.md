@@ -87,6 +87,9 @@ averages participant amplitude spectra with equal participant weight. It saves
 compatibility FFT CSVs and combines the paired attention results, audits, and
 group FFTs in one workbook. The Generate Figures worker uses that workbook
 to save the standard PNGs to the chosen folder.
+Process Data also compares a selected left/right ROI pair using the same
+participant-level cue spectra. ROI configuration uses the named selections
+from File > Settings and keeps a separate coverage audit for both regions.
 
 The GUI requests `fpvs_amplitude_epoch_crop_c4_interp_ocular_ica_v4`. The recorded
 C4 signal is excluded before automatic screening and interpolation, then reconstructed with

@@ -1,6 +1,7 @@
 """Verify the Process Data workbook handoff with real offscreen Qt threads."""
 
 from datetime import date
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -43,6 +44,11 @@ def _exercise_attention_launcher(root: Path) -> None:
         assert analysis_protocol.attention.secondary_hz == 26.36
         assert analysis_protocol.attention.focus_channel == "C3"
         assert analysis_protocol.attention.collected_after == date(2026, 10, 10)
+        pair, = analysis_protocol.attention.roi_pairs
+        assert pair.name == "Left hand area vs Right hand area"
+        assert pair.left_channels == ("C1", "C3", "CP3")
+        assert pair.right_channels == ("C2", "C4", "CP4")
+        assert (pair.left_label, pair.right_label) == ("Left hand area", "Right hand area")
         batch_started.set()
         assert batch_release.wait(10), "The launcher did not release the mocked batch"
         run_folder.mkdir()
@@ -83,6 +89,12 @@ def _exercise_attention_launcher(root: Path) -> None:
         critical = warning
 
     gui.SETTINGS_PATH = root / "settings.json"
+    gui.SETTINGS_PATH.write_text(json.dumps({"plot_rois": {
+        "Left hand area": ["c1", "C3", "CP3"],
+        "Right hand area": ["C2", "C4", "CP4"],
+        "Shared channels": ["CP3", "C4"],
+        "External montage": ["Zz"],
+    }}), encoding="utf-8")
     gui.run_batch = batch
     attention_figures.generate_attention_figures = render
     qt = gui._require_pyside6()
@@ -129,6 +141,15 @@ def _exercise_attention_launcher(root: Path) -> None:
         assert window.primary_frequency_edit.text() == "25.47"
         assert window.secondary_frequency_edit.text() == "26.36"
         assert window.focus_channel_combo.currentText() == "C3"
+        default_pair, = window._analysis_protocol().attention.roi_pairs
+        assert default_pair.name == "Sensorimotor hemispheres"
+        assert default_pair.left_channels == ("C1", "C3", "C5", "CP1", "CP3", "CP5")
+        assert default_pair.right_channels == ("C2", "C4", "C6", "CP2", "CP4", "CP6")
+        assert window.left_roi_combo.findText("External montage") == -1
+        window.attention_roi_checkbox.click()
+        assert window._analysis_protocol().attention.roi_pairs == ()
+        assert not window.left_roi_combo.isEnabled()
+        window.attention_roi_checkbox.click()
         assert window.cutoff_edit.text() == ""
         window.input_edit.setText(str(input_folder))
         window.output_edit.setText(str(output_root))
@@ -138,14 +159,34 @@ def _exercise_attention_launcher(root: Path) -> None:
         assert "YYYY-MM-DD" in messages.pop()[1]
 
         window.cutoff_edit.setText("2026-10-10")
+        save_preferences = gui.save_launcher_settings
+
+        def failed_save(*args, **kwargs):
+            raise OSError("Could not write preferences")
+
+        gui.save_launcher_settings = failed_save
+        window.left_roi_combo.setCurrentText("Left hand area")
+        assert window.left_roi_combo.currentText() == "Left central (preset)"
+        assert messages.pop()[0] == "Could Not Save ROI Selection"
+        gui.save_launcher_settings = save_preferences
+
+        window.left_roi_combo.setCurrentText("Left hand area")
+        window.right_roi_combo.setCurrentText("Shared channels")
+        assert window.right_roi_combo.currentText() == "Shared channels", messages
+        window.process_button.click()
+        assert window.worker is None
+        assert "share electrodes: CP3" in messages.pop()[1]
+        window.right_roi_combo.setCurrentText("Right hand area")
         window.process_button.click()
         wait_for(batch_started.is_set, "the batch worker")
         assert not window.generate_figures_button.isEnabled()
         assert not window.cutoff_edit.isEnabled()
+        assert not window.left_roi_combo.isEnabled()
         batch_release.set()
         wait_for(lambda: window.worker is None, "batch completion")
         assert window.workbook_path == workbook
         assert window.cutoff_edit.isEnabled()
+        assert window.left_roi_combo.isEnabled()
         assert workbook.name in window.status_label.text()
         assert "cutoff excluded 2" in window.status_label.text()
 
@@ -159,6 +200,8 @@ def _exercise_attention_launcher(root: Path) -> None:
         window.view_actions[1].trigger()
         assert window.workbook_path is None
         assert window.output_edit.text() == str(output_root)
+        assert window.left_roi_combo.currentText() == "Left hand area"
+        assert window.right_roi_combo.currentText() == "Right hand area"
         export(window, reopened_destination)
         assert len(file_dialogs) == 1 and "*.xlsx" in file_dialogs[0][1]
         assert file_dialogs[0][0] == str(output_root)

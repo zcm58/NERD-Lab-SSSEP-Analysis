@@ -158,11 +158,12 @@ class TaskSettingsDialog(QDialog):
         ))
 
         roi_card = SectionCard(
-            "Regions of Interest", "Each entry creates a separate FFT plot for each selected condition."
+            "Regions of Interest",
+            "Choose these electrode groups for the hemisphere comparison in Process Data or for FFT plots.",
         )
         self.roi_list = QListWidget()
         self.roi_list.setMinimumHeight(220)
-        self.roi_list.setAccessibleName("ROIs to plot separately")
+        self.roi_list.setAccessibleName("Named electrode groups")
         self.roi_list.currentRowChanged.connect(self._update_roi_actions)
         self.roi_list.itemDoubleClicked.connect(lambda _item: self._edit_roi())
         self.add_roi_button = QPushButton("Add ROI...")
